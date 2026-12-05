@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { io } from "socket.io-client";
 
-import api, { SERVER_URL, getAuthToken } from "../services/api";
+import api, { SERVER_URL, SOCKET_OPTIONS, getAuthToken } from "../services/api";
 import {
     isConsultationOpen,
     showCallNotification,
@@ -509,8 +509,8 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         if (!authToken || !doctorId) return undefined;
 
         const socket = io(SERVER_URL, {
+            ...SOCKET_OPTIONS,
             auth: { token: authToken },
-            transports: ["websocket", "polling"],
         });
         doctorSocketRef.current = socket;
 

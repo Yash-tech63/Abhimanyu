@@ -5,7 +5,7 @@ import React, {
   useState,
 } from "react";
 import { io } from "socket.io-client";
-import api, { SERVER_URL, getAuthToken } from "../services/api";
+import api, { SERVER_URL, SOCKET_OPTIONS, getAuthToken } from "../services/api";
 import {
   requestNotificationPermission,
   setOpenConsultation,
@@ -464,9 +464,8 @@ export default function LiveConsultation({
       });
 
     const socket = io(SERVER_URL, {
+      ...SOCKET_OPTIONS,
       auth: { token: authToken || "" },
-      transports: ["websocket", "polling"],
-      reconnection: true,
     });
     socketRef.current = socket;
 

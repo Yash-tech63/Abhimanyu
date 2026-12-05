@@ -381,7 +381,9 @@ const getPatientProfile =
             const patient =
                 await Patient.findById(
                     req.user.id
-                ).select("-password");
+                )
+                    .select("-password")
+                    .lean();
 
 
             if (!patient) {
@@ -392,7 +394,7 @@ const getPatientProfile =
                 });
             }
 
-
+            res.set("Cache-Control", "private, no-store");
             return res.status(200).json({
                 success: true,
                 user:

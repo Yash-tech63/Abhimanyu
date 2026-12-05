@@ -2,18 +2,19 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 
-const uploadPath = path.join(
-    __dirname,
-    "..",
-    "uploads",
-    "reports"
-);
+const uploadPath = process.env.VERCEL
+    ? path.join("/tmp", "uploads", "reports")
+    : path.join(__dirname, "..", "uploads", "reports");
 
-// Folder automatically create
-if (!fs.existsSync(uploadPath)) {
-    fs.mkdirSync(uploadPath, {
-        recursive: true,
-    });
+// Folder automatically create (safe on read-only serverless filesystems)
+try {
+    if (!fs.existsSync(uploadPath)) {
+        fs.mkdirSync(uploadPath, {
+            recursive: true,
+        });
+    }
+} catch (err) {
+    console.warn("Could not create local report upload directory:", err.message);
 }
 
 const storage = multer.diskStorage({

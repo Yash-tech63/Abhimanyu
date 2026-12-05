@@ -160,7 +160,8 @@ exports.login = async (req, res) => {
             });
         }
 
-        const doctor = await Doctor.findOne({ email: email.toLowerCase() })
+        const normalizedEmail = String(email).trim().toLowerCase();
+        const doctor = await Doctor.findOne({ email: normalizedEmail })
             .select('+password +failedLoginAttempts +lockUntil');
 
         if (!doctor) {
@@ -292,15 +293,29 @@ exports.toggleOnlineStatus = async (req, res) => {
  */
 exports.updateProfile = async (req, res) => {
     try {
-        // Prevent updating sensitive parameters like verification statuses and passwords directly here
-        const disallowedFields = ['password', 'medicalCouncilRegistration', 'isActive', 'email'];
-        disallowedFields.forEach(field => delete req.body[field]);
+        const allowedFields = [
+            'name',
+            'phone',
+            'specialization',
+            'experienceYears',
+            'qualifications',
+            'consultationFee',
+            'consultationModes',
+            'availability',
+            'profilePicture',
+            'isOnline',
+        ];
+        const updates = Object.fromEntries(
+            allowedFields
+                .filter((field) => req.body[field] !== undefined)
+                .map((field) => [field, req.body[field]])
+        );
 
         const updatedDoctor = await Doctor.findByIdAndUpdate(
             req.user.id,
-            req.body,
+            { $set: updates },
             { new: true, runValidators: true }
-        );
+        ).lean();
 
         if (!updatedDoctor) {
             return res.status(404).json({ status: 'fail', message: 'Doctor not found.' });
@@ -362,8 +377,11 @@ exports.getDoctorsList = async (req, res) => {
         const limit = Number.isFinite(parsedLimit)
             ? Math.min(Math.max(parsedLimit, 1), 100)
             : 60;
+        const parsedPage = Number.parseInt(req.query.page, 10);
+        const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+        const skip = (page - 1) * limit;
 
-        const cacheKey = JSON.stringify({ queryFilter, limit });
+        const cacheKey = JSON.stringify({ queryFilter, limit, page });
         const cached = doctorsCache.get(cacheKey);
 
         if (cached && cached.expiresAt > Date.now()) {
@@ -381,6 +399,7 @@ exports.getDoctorsList = async (req, res) => {
         const doctors = await Doctor.find(queryFilter)
             .select(DOCTOR_LIST_FIELDS)
             .sort('-ratingAverage')
+            .skip(skip)
             .limit(limit)
             .lean();
 
@@ -408,7 +427,7 @@ exports.getDoctorsList = async (req, res) => {
 };
 exports.getDoctorProfile = async (req, res) => {
     try {
-        const doctor = await Doctor.findById(req.user.id);
+        const doctor = await Doctor.findById(req.user.id).lean();
 
         if (!doctor) {
             return res.status(404).json({

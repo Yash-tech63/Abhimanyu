@@ -1,22 +1,33 @@
 import axios from "axios";
 
+// ------------------------------------------------------------------
+// API base URL
+//
+// VITE_API_BASE is the supported override (absolute URL for a separate API
+// host, or "/api" for a same-origin proxy). In production we default to the
+// same-origin "/api" so a stale VITE_API_URL in the hosting dashboard can
+// never point the app at a deleted deployment again.
+// ------------------------------------------------------------------
+const configuredApiUrl = (import.meta.env.VITE_API_BASE || "").trim();
 
-const configuredApiUrl = (import.meta.env.VITE_API_URL || "").trim();
-
-// VITE_API_URL wins (Docker/nginx uses "/api" so the browser talks to the
-// same origin). Otherwise keep the existing dev/prod defaults.
 export const API_URL = configuredApiUrl
     ? configuredApiUrl.replace(/\/+$/, "")
     : import.meta.env.PROD
-        ? "https://abhimanyu-cn5i.vercel.app/api"
+        ? "/api"
         : "http://localhost:5000/api";
 
-// Socket.IO connects to the server origin (no /api suffix). For a relative
-// API URL the correct origin is the current page, so export undefined —
-// io(undefined) then connects to window.location.
-export const SERVER_URL = API_URL.startsWith("/")
-    ? undefined
-    : API_URL.replace(/\/api\/?$/, "");
+// Socket.IO needs a server that keeps a WebSocket open. When the API is
+// same-origin (nginx/Vercel rewrite) that origin can also serve sockets;
+// a separate realtime host can be set with VITE_SOCKET_URL.
+const configuredSocketUrl = (import.meta.env.VITE_SOCKET_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+
+export const SERVER_URL = configuredSocketUrl
+    ? configuredSocketUrl
+    : API_URL.startsWith("/")
+        ? undefined
+        : API_URL.replace(/\/api\/?$/, "");
 
 
 /** Resolve the JWT for a given role from whichever keys login stored. */
@@ -39,9 +50,20 @@ export const getAuthToken = (role) => {
 
 
 
+export const SOCKET_OPTIONS = {
+    transports: ["websocket", "polling"],
+    withCredentials: true,
+    reconnection: true,
+    reconnectionAttempts: 5,
+    reconnectionDelay: 2000,
+    reconnectionDelayMax: 10000,
+    timeout: 15000,
+};
+
 const api = axios.create({
     baseURL: API_URL,
     withCredentials: true,
+    timeout: 20000,
 });
 
 api.interceptors.request.use(
@@ -73,6 +95,16 @@ api.interceptors.request.use(
     },
 
     (error) => {
+        return Promise.reject(error);
+    }
+);
+
+api.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        if (error.code === "ECONNABORTED" && !error.message) {
+            error.message = "Request timed out. Please try again.";
+        }
         return Promise.reject(error);
     }
 );

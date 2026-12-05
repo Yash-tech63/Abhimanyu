@@ -14,8 +14,8 @@ COPY . .
 COPY --from=backened types.js i18n.js /backened/
 
 # "/api" is served by nginx on the same origin and proxied to the backend.
-ARG VITE_API_URL=/api
-ENV VITE_API_URL=$VITE_API_URL
+ARG VITE_API_BASE=/api
+ENV VITE_API_BASE=$VITE_API_BASE
 
 RUN npm run build
 

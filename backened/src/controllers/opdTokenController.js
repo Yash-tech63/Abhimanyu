@@ -1,6 +1,55 @@
+const mongoose = require("mongoose");
 const OPDToken = require("../models/OPDtoken.model");
 const sendOPDEmail = require("../../utils/sendOPDEmail");
-const patientModel = require("../models/Patient.model")
+const patientModel = require("../models/Patient.model");
+
+// Atomic per-(hospital, doctor, department, date) sequence counter so
+// concurrent bookings can never receive the same tokenNumber.
+const opdCounterSchema = new mongoose.Schema(
+    {
+        _id: { type: String, required: true },
+        seq: { type: Number, default: 0 },
+    },
+    { versionKey: false }
+);
+const OPDCounter =
+    mongoose.models.OPDCounter || mongoose.model("OPDCounter", opdCounterSchema);
+
+const getNextTokenNumber = async ({
+    hospitalName,
+    doctorId,
+    department,
+    appointmentDate,
+}) => {
+    const counterId = `opd:${hospitalName}:${doctorId}:${department}:${appointmentDate}`;
+    const existingCounter = await OPDCounter.findById(counterId).lean();
+    if (!existingCounter) {
+        // Seed from existing max token if tokens already exist before counter was introduced.
+        const lastToken = await OPDToken.findOne({
+            hospitalName,
+            doctorId,
+            department,
+            appointmentDate,
+        })
+            .sort({ tokenNumber: -1 })
+            .select("tokenNumber")
+            .lean();
+        const seed = lastToken?.tokenNumber || 0;
+        await OPDCounter.updateOne(
+            { _id: counterId },
+            { $setOnInsert: { seq: seed } },
+            { upsert: true }
+        );
+    }
+
+    const updated = await OPDCounter.findOneAndUpdate(
+        { _id: counterId },
+        { $inc: { seq: 1 } },
+        { upsert: true, returnDocument: "after" }
+    ).lean();
+
+    return updated.seq;
+};
 
 // Bounded pagination so a single request can never load the whole
 // collection into memory. Callers can override with ?limit=&page=.
@@ -79,17 +128,13 @@ const createOPDToken = async (req, res) => {
             });
         }
 
-        // Find last token
-        const lastToken = await OPDToken.findOne({
+        // Atomic token number allocation (prevents race conditions under concurrent bookings)
+        const tokenNumber = await getNextTokenNumber({
             hospitalName,
             doctorId,
             department,
             appointmentDate,
-        }).sort({ tokenNumber: -1 });
-
-        const tokenNumber = lastToken
-            ? lastToken.tokenNumber + 1
-            : 1;
+        });
 
         // Calculate queue position
         const queuePosition =
@@ -188,13 +233,14 @@ const getPatientTokens = async (req, res) => {
         const tokens = await OPDToken.find({
             patientId,
         })
-            .populate("hospitalName", "name address")
+            .select("-messages")
             .populate("doctorId", "name specialization")
             .sort({ appointmentDate: -1 })
             .skip(skip)
             .limit(limit)
             .lean();
 
+        res.set("Cache-Control", "private, no-store");
         return res.status(200).json({
             success: true,
             count: tokens.length,
@@ -451,6 +497,7 @@ const getDoctorTokens = async (req, res) => {
                 $nin: ["cancelled"],
             },
         })
+            .select("-messages")
             .populate("patientId", "name email phone")
             .populate(
                 "doctorId",
@@ -518,29 +565,28 @@ const acceptAppointment = async (req, res) => {
             });
         }
 
-        const token = await OPDToken.findOne({
-            _id: tokenId,
-            doctorId,
-        });
+        // Atomic status transition prevents double-accept or accept/reject race conditions.
+        const token = await OPDToken.findOneAndUpdate(
+            { _id: tokenId, doctorId, status: "booked" },
+            { $set: { status: "accepted", acceptedAt: new Date() } },
+            { new: true }
+        );
 
         if (!token) {
-            return res.status(404).json({
-                success: false,
-                message: "Appointment not found",
-            });
-        }
-
-        if (token.status !== "booked") {
+            const exists = await OPDToken.findOne({ _id: tokenId, doctorId })
+                .select("status")
+                .lean();
+            if (!exists) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Appointment not found",
+                });
+            }
             return res.status(400).json({
                 success: false,
                 message: "This appointment cannot be accepted",
             });
         }
-
-        token.status = "accepted";
-        token.acceptedAt = new Date();
-
-        await token.save();
 
         const populatedToken = await OPDToken.findById(token._id)
             .populate("patientId", "name email phone")
@@ -596,11 +642,21 @@ const rejectAppointment = async (req, res) => {
             });
         }
 
-        const token = await OPDToken.findOne({
-            _id: tokenId,
-            doctorId,
-            status: "booked",
-        });
+        const token = await OPDToken.findOneAndUpdate(
+            {
+                _id: tokenId,
+                doctorId,
+                status: "booked",
+            },
+            {
+                $set: {
+                    status: "rejected",
+                    rejectedAt: new Date(),
+                    notes: reason || "",
+                },
+            },
+            { new: true }
+        );
 
         if (!token) {
             return res.status(404).json({
@@ -608,12 +664,6 @@ const rejectAppointment = async (req, res) => {
                 message: "Pending appointment not found",
             });
         }
-
-        token.status = "rejected";
-        token.rejectedAt = new Date();
-        token.notes = reason || "";
-
-        await token.save();
 
         const io = req.app.get("io");
 

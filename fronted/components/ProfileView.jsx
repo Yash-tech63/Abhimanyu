@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import { io } from 'socket.io-client';
 
-import api, { SERVER_URL } from '../services/api';
+import api, { SERVER_URL, SOCKET_OPTIONS } from '../services/api';
 
 import { storage } from '../services/storageService';
 
@@ -324,8 +324,8 @@ const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandle
     if (!authToken) return undefined;
 
     const socket = io(SERVER_URL, {
+      ...SOCKET_OPTIONS,
       auth: { token: authToken },
-      transports: ['websocket', 'polling'],
     });
     profileSocketRef.current = socket;
 

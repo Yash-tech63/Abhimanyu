@@ -6,8 +6,11 @@ const http = require("http");
 const { Server } = require("socket.io");
 
 
-const cors =
-    require("cors");
+const {
+    corsMiddleware,
+    rejectDisallowedPreflight,
+    socketCorsOptions,
+} = require("./src/config/cors");
 const helmet = require('helmet');
 const compression = require("compression");
 
@@ -42,6 +45,11 @@ server.requestTimeout = 30_000;   // max time for a full request
 server.headersTimeout = 35_000;   // must be > keepAliveTimeout
 server.keepAliveTimeout = 5_000;
 
+// Centralized CORS must run before helmet, rate-limiting, DB checks, and all routes
+// so preflight OPTIONS and error responses always carry consistent CORS headers.
+app.use(corsMiddleware);
+app.use(rejectDisallowedPreflight);
+
 app.use(
     helmet({
         // This is a JSON API (no HTML pages), so CSP is not needed.
@@ -50,43 +58,11 @@ app.use(
     })
 );
 
-
-const defaultOrigins = [
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:5173",
-    "https://abhimanyu-cn5i.vercel.app",
-].join(",");
-
-const allowedOrigins = (
-    process.env.CLIENT_URL ||
-    process.env.FRONTEND_URL ||
-    defaultOrigins
-)
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean);
-
-// Allow the project's Vercel preview deployments without opening CORS to
-// every *.vercel.app site.
-const isVercelPreview = (origin) =>
-    /^https:\/\/abhimanyu-[a-z0-9-]+\.vercel\.app$/i.test(origin);
-
-const isOriginAllowed = (origin) =>
-    !origin ||
-    allowedOrigins.includes(origin) ||
-    isVercelPreview(origin) ||
-    origin.startsWith("http://localhost") ||
-    origin.startsWith("http://127.0.0.1");
-
 const io = new Server(server, {
-    cors: {
-        origin: (origin, callback) =>
-            callback(null, isOriginAllowed(origin)),
-        methods: ["GET", "POST"],
-        credentials: true,
-    },
+    cors: socketCorsOptions,
+    pingTimeout: 25_000,
+    pingInterval: 20_000,
+    maxHttpBufferSize: 1e6,
 });
 // Database Connection
 // Connect lazily and retry: Atlas occasionally rejects the first handshake
@@ -107,17 +83,6 @@ const ensureDatabase = () => {
     }
     return dbReady;
 };
-
-// Middleware
-app.use(
-    cors({
-        origin: (origin, callback) => callback(null, isOriginAllowed(origin)),
-        methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allowedHeaders: ["Content-Type", "Authorization"],
-        credentials: true,
-        optionsSuccessStatus: 204
-    })
-);
 
 // Compress JSON responses (big win for list endpoints on slow networks).
 app.use(compression());
@@ -226,7 +191,12 @@ io.use(async (socket, next) => {
 // Returns the OPDToken document iff the socket user is a participant.
 // When `requireActive` is set, the consultation must also be unlocked
 // (doctor accepted). Emits `socket_error` to the caller on failure.
-const getAuthorizedAppointment = async (socket, tokenId, requireActive = false) => {
+const getAuthorizedAppointment = async (
+    socket,
+    tokenId,
+    requireActive = false,
+    includeMessages = false
+) => {
     const fail = (message) => {
         socket.emit("socket_error", { tokenId, message });
         return null;
@@ -236,7 +206,11 @@ const getAuthorizedAppointment = async (socket, tokenId, requireActive = false) 
         return fail("Invalid appointment id");
     }
 
-    const token = await OPDToken.findById(tokenId);
+    const query = OPDToken.findById(tokenId);
+    if (!includeMessages) {
+        query.select("patientId doctorId status tokenNumber department");
+    }
+    const token = await query.lean();
     if (!token) return fail("Appointment not found");
 
     const isParticipant =
@@ -266,6 +240,8 @@ const getAuthorizedAppointment = async (socket, tokenId, requireActive = false) 
 // callee joined the room would be lost and the call would never connect.
 // ------------------------------------------------------------------
 const RINGING_CALL_TTL_MS = 60_000;
+const MAX_RINGING_CALLS = 500;
+const MAX_ICE_CANDIDATES_BUFFER = 100;
 const ringingCalls = new Map(); // tokenId -> { offer, from, senderRole, candidates, timer }
 
 const clearRingingCall = (tokenId) => {
@@ -277,6 +253,10 @@ const clearRingingCall = (tokenId) => {
 
 const rememberRingingCall = (tokenId, data) => {
     clearRingingCall(tokenId);
+    if (ringingCalls.size >= MAX_RINGING_CALLS) {
+        const oldestKey = ringingCalls.keys().next().value;
+        if (oldestKey !== undefined) clearRingingCall(oldestKey);
+    }
     const key = String(tokenId);
     const timer = setTimeout(() => ringingCalls.delete(key), RINGING_CALL_TTL_MS);
     if (typeof timer.unref === "function") timer.unref();
@@ -308,7 +288,7 @@ io.on("connection", (socket) => {
     }
 
     socket.on("join_appointment", async ({ tokenId } = {}) => {
-        const token = await getAuthorizedAppointment(socket, tokenId);
+        const token = await getAuthorizedAppointment(socket, tokenId, false, true);
         if (!token) return;
 
         const room = `appointment_${token._id}`;
@@ -508,9 +488,13 @@ io.on("connection", (socket) => {
         if (!token) return;
 
         // Keep the caller's candidates so they can be replayed to a callee
-        // that joins the room after the ring.
+        // that joins the room after the ring (bounded to prevent memory leaks).
         const ringing = ringingCalls.get(String(token._id));
-        if (ringing && ringing.from === socket.id) {
+        if (
+            ringing &&
+            ringing.from === socket.id &&
+            ringing.candidates.length < MAX_ICE_CANDIDATES_BUFFER
+        ) {
             ringing.candidates.push(candidate);
         }
 
@@ -565,6 +549,10 @@ io.on("connection", (socket) => {
         io.to(`user_${otherUserId}`)
             .except(`appointment_${token._id}`)
             .emit("incoming_call_cancelled", { tokenId: String(token._id) });
+    });
+
+    socket.on("error", (err) => {
+        console.error("Socket error:", socket.id, err?.message || err);
     });
 
     socket.on("disconnect", () => {

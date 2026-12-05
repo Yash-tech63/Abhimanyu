@@ -20,6 +20,19 @@ export default defineConfig(({ mode }) => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       }
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'react-vendor': ['react', 'react-dom', 'react-router'],
+            'three-vendor': ['three'],
+            'socket-vendor': ['socket.io-client'],
+            'ai-vendor': ['@google/genai'],
+            'http-vendor': ['axios'],
+          }
+        }
+      }
     }
   };
 });

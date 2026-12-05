@@ -73,6 +73,7 @@ const SpecialistGrid = ({
   const [doctorError, setDoctorError] =
     useState("");
   useEffect(() => {
+    const controller = new AbortController();
     const fetchDoctors = async () => {
       try {
         setLoadingDoctors(true);
@@ -80,7 +81,10 @@ const SpecialistGrid = ({
 
         const response = await api.get(
           "/doctors/get-doctors",
-          { params: limit ? { limit } : undefined }
+          {
+            params: limit ? { limit } : undefined,
+            signal: controller.signal,
+          }
         );
 
 
@@ -94,6 +98,9 @@ const SpecialistGrid = ({
         setSpecialists(doctors);
 
       } catch (error) {
+        if (error?.name === "CanceledError" || error?.code === "ERR_CANCELED") {
+          return;
+        }
         console.error(
           "GET DOCTORS ERROR:",
           error.response?.data ||
@@ -106,12 +113,15 @@ const SpecialistGrid = ({
         );
 
       } finally {
-        setLoadingDoctors(false);
+        if (!controller.signal.aborted) {
+          setLoadingDoctors(false);
+        }
       }
     };
 
     fetchDoctors();
-  }, []);
+    return () => controller.abort();
+  }, [limit]);
 
   const formattedDoctors = useMemo(() => {
     return specialists.map((doctor) => ({
@@ -335,6 +345,8 @@ const SpecialistGrid = ({
               <img
                 src={s.image || DEFAULT_DOCTOR_IMAGE}
                 alt={s.name}
+                loading="lazy"
+                decoding="async"
                 onError={(e) => {
                   e.currentTarget.onerror = null;
                   e.currentTarget.src = DEFAULT_DOCTOR_IMAGE;

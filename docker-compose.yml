@@ -46,7 +46,7 @@ services:
         # App.jsx and components import ../backened/types and ../backened/i18n.
         backened: ./backened
       args:
-        VITE_API_URL: /api
+        VITE_API_BASE: /api
     image: abhimanyu-frontend:latest
     container_name: abhimanyu-frontend
     restart: unless-stopped

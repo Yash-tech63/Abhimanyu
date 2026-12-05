@@ -1,8 +1,8 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { lazy, Suspense, useRef, useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { AppView, Language } from '../backened/types';
 import { translations } from '../backened/i18n';
-import { SERVER_URL } from './services/api';
+import { SERVER_URL, SOCKET_OPTIONS } from './services/api';
 import {
   isConsultationOpen,
   requestNotificationPermission,
@@ -17,26 +17,38 @@ import Hero from './components/Hero';
 import StoreSection from './components/StoreSection';
 import RecordsSection from './components/RecordsSection';
 import AskScan from './components/AskScan';
-import DietPlanView from './components/DietPlanView';
-import YogaView from './components/YogaView';
 import SpecialistGrid from './components/SpecialistGrid';
-import ProfileView from './components/ProfileView';
-import LabReportsView from './components/LabReportsView';
-import PrescriptionsView from './components/PrescriptionsView';
-import VitalsView from './components/VitalsView';
-import NutritionGuideView from './components/NutritionGuideView';
-import RemedyHubView from './components/RemedyHubView';
-import EquipmentPortal from './components/EquipmentPortal';
-import AmbulancePortal from './components/AmbulancePortal';
-import LoginForm from './components/LoginForm';
-import Doctor from './components/Doctor';
-import CleanCutEditor from './components/CleanCutEditor';
-import HealthBot from './components/HealthBot';
-import HealthAssistant from './components/HealthAssistant';
 import EmergencyBanner from './components/EmergencyBanner';
 import CartDrawer from './components/CartDrawer';
-import FindHospitalView from './components/FindHospitalView';
 import { storage } from './services/storageService';
+
+// Heavy / secondary screens are loaded on demand so the first paint only
+// ships what the home page needs (three.js, the AI SDK and the consultation
+// room no longer sit in the entry bundle).
+const DietPlanView = lazy(() => import('./components/DietPlanView'));
+const YogaView = lazy(() => import('./components/YogaView'));
+const ProfileView = lazy(() => import('./components/ProfileView'));
+const LabReportsView = lazy(() => import('./components/LabReportsView'));
+const PrescriptionsView = lazy(() => import('./components/PrescriptionsView'));
+const VitalsView = lazy(() => import('./components/VitalsView'));
+const NutritionGuideView = lazy(() => import('./components/NutritionGuideView'));
+const RemedyHubView = lazy(() => import('./components/RemedyHubView'));
+const EquipmentPortal = lazy(() => import('./components/EquipmentPortal'));
+const AmbulancePortal = lazy(() => import('./components/AmbulancePortal'));
+const FindHospitalView = lazy(() => import('./components/FindHospitalView'));
+const LoginForm = lazy(() => import('./components/LoginForm'));
+const Doctor = lazy(() => import('./components/Doctor'));
+const CleanCutEditor = lazy(() => import('./components/CleanCutEditor'));
+const HealthAssistant = lazy(() => import('./components/HealthAssistant'));
+
+const ViewLoader = () => (
+  <div className="flex min-h-[50vh] items-center justify-center">
+    <div className="flex items-center gap-3 text-sm font-bold text-slate-400">
+      <span className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-blue-600" />
+      Loading…
+    </div>
+  </div>
+);
 
 const App = () => {
   const [currentView, setCurrentView] = useState(AppView.HOME);
@@ -67,8 +79,8 @@ const App = () => {
     if (!authToken) return undefined;
 
     const socket = io(SERVER_URL, {
+      ...SOCKET_OPTIONS,
       auth: { token: authToken },
-      transports: ['websocket', 'polling'],
     });
     callSocketRef.current = socket;
 
