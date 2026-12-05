@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://abhimanyu-vy5g.vercel.app/api/:path*"
+      "destination": "https://abhimanyu-vm6l.vercel.app/api/:path*"
     },
     {
       "source": "/:path*",
