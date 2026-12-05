@@ -22,6 +22,12 @@ const {
     "../middleware/auth.middleware"
 );
 
+const {
+    uploadLimiter,
+} = require(
+    "../middleware/rateLimit"
+);
+
 
 // UPLOAD REPORT
 
@@ -29,6 +35,8 @@ router.post(
     "/upload",
 
     verifyToken,
+
+    uploadLimiter,
 
     upload.single(
         "report"

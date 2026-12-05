@@ -79,7 +79,8 @@ const SpecialistGrid = ({
         setDoctorError("");
 
         const response = await api.get(
-          "/doctors/get-doctors"
+          "/doctors/get-doctors",
+          { params: limit ? { limit } : undefined }
         );
 
 

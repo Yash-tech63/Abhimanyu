@@ -2,7 +2,11 @@ const bcrypt = require("bcrypt");
 const crypto = require("crypto");
 const Patient = require("../models/Patient.model");
 const generateJWT = require("../../utils/generateJWT");
-const { sendMail } = require("../../utils/sendEmail")
+
+// Brute-force protection for patient login.
+const MAX_FAILED_LOGINS = 5;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync("invalid-password-placeholder", 10);
 
 // ==========================================
 // PATIENT REGISTER
@@ -66,46 +70,35 @@ const registerPatient = async (req, res) => {
         // PASSWORD VALIDATION
         // ==========================================
 
-        if (password.length < 6) {
+        if (password.length < 6 || password.length > 72) {
             return res.status(400).json({
                 success: false,
                 message:
-                    "Password must contain at least 6 characters",
+                    "Password must be between 6 and 72 characters",
             });
         }
 
         // ==========================================
-        // CHECK EMAIL
+        // CHECK EMAIL / PHONE (single query)
         // ==========================================
 
         const normalizedEmail = email.toLowerCase();
-        const existingEmail =
-            await Patient.findOne({
-                email: normalizedEmail,
-            });
+        const existing = await Patient.findOne({
+            $or: [
+                { email: normalizedEmail },
+                { phone },
+            ],
+        }).select("email phone").lean();
 
-        if (existingEmail) {
+        if (existing) {
+            const isEmailTaken =
+                String(existing.email || "").toLowerCase() === normalizedEmail;
+
             return res.status(400).json({
                 success: false,
-                message:
-                    "Email already registered",
-            });
-        }
-
-        // ==========================================
-        // CHECK PHONE
-        // ==========================================
-
-        const existingPhone =
-            await Patient.findOne({
-                phone,
-            });
-
-        if (existingPhone) {
-            return res.status(400).json({
-                success: false,
-                message:
-                    "Phone number already registered",
+                message: isEmailTaken
+                    ? "Email already registered"
+                    : "Phone number already registered",
             });
         }
 
@@ -167,6 +160,15 @@ const registerPatient = async (req, res) => {
             error
         );
 
+        // Race-safe duplicate handling (two signups at the same time).
+        if (error?.code === 11000) {
+            return res.status(400).json({
+                success: false,
+                message:
+                    "Email or phone number already registered",
+            });
+        }
+
         return res.status(500).json({
             success: false,
             message:
@@ -207,15 +209,56 @@ const loginPatient = async (req, res) => {
         }
 
 
-        // Find patient
+        // Find patient (lockout fields are hidden by default)
         const patient =
             await Patient.findOne({
                 email:
                     email.toLowerCase()
-            });
+            }).select(
+                "+failedLoginAttempts +lockUntil"
+            );
 
 
         if (!patient) {
+            // Equalise timing with the "account exists" path.
+            await bcrypt.compare(
+                password,
+                DUMMY_PASSWORD_HASH
+            ).catch(() => {});
+
+            return res.status(401).json({
+                success: false,
+                message:
+                    "Invalid email or password"
+            });
+        }
+
+
+        // Locked out after too many failed attempts?
+        if (
+            patient.lockUntil &&
+            new Date(patient.lockUntil).getTime() > Date.now()
+        ) {
+            const retryAfter = Math.ceil(
+                (new Date(patient.lockUntil).getTime() - Date.now()) / 1000
+            );
+            res.set("Retry-After", String(retryAfter));
+
+            return res.status(429).json({
+                success: false,
+                message:
+                    "Too many failed login attempts. Please try again later.",
+                retryAfterSeconds: retryAfter
+            });
+        }
+
+
+        if (!patient.password) {
+            await bcrypt.compare(
+                password,
+                DUMMY_PASSWORD_HASH
+            ).catch(() => {});
+
             return res.status(401).json({
                 success: false,
                 message:
@@ -233,11 +276,47 @@ const loginPatient = async (req, res) => {
 
 
         if (!passwordMatch) {
+            const attempts =
+                (patient.failedLoginAttempts || 0) + 1;
+
+            const update = {
+                failedLoginAttempts: attempts
+            };
+
+            if (attempts >= MAX_FAILED_LOGINS) {
+                update.lockUntil = new Date(
+                    Date.now() + LOGIN_LOCK_MS
+                );
+                update.failedLoginAttempts = 0;
+            }
+
+            await Patient.updateOne(
+                { _id: patient._id },
+                { $set: update }
+            ).catch(() => {});
+
             return res.status(401).json({
                 success: false,
                 message:
                     "Invalid email or password"
             });
+        }
+
+
+        // Successful login clears any previous failures.
+        if (
+            patient.failedLoginAttempts ||
+            patient.lockUntil
+        ) {
+            await Patient.updateOne(
+                { _id: patient._id },
+                {
+                    $set: {
+                        failedLoginAttempts: 0,
+                        lockUntil: null
+                    }
+                }
+            ).catch(() => {});
         }
 
 

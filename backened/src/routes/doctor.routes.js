@@ -4,6 +4,7 @@ const doctorController = require('../controllers/doctor.controller');
 // Import your custom authorization middleware 
 // This middleware extracts the JWT from the headers, verifies it, and attaches the doctor to req.user
 const { protect } = require("../middleware/doctor.middleware")
+const { uploadLimiter, writeLimiter, loginLimiter, registerLimiter } = require("../middleware/rateLimit");
 const router = express.Router();
 
 
@@ -16,13 +17,13 @@ const router = express.Router();
  * @route   POST /api/v1/doctors/signup
  * @desc    Create a new doctor account
  */
-router.post('/signup', doctorController.signup);
+router.post('/signup', registerLimiter, doctorController.signup);
 
 /**
  * @route   POST /api/v1/doctors/login
  * @desc    Authenticate credentials and return a JWT token
  */
-router.post('/login', doctorController.login);
+router.post('/login', loginLimiter, doctorController.login);
 
 /**
  * @route   GET /api/v1/doctors
@@ -43,7 +44,7 @@ const uploadDoctorProfile = require("../middleware/upload");
  * @route   PATCH /api/v1/doctors/toggle-online-status
  * @desc    Allows a logged-in doctor to toggle their live instant-consult availability status
  */
-router.patch('/toggle-online-status', protect, doctorController.toggleOnlineStatus);
+router.patch('/toggle-online-status', protect, writeLimiter, doctorController.toggleOnlineStatus);
 
 /**
  * @route   PATCH /api/v1/doctors/update-profile
@@ -53,6 +54,7 @@ router.patch('/update-profile', protect, doctorController.updateProfile);
 router.post(
     "/upload-profile-picture",
     protect,
+    uploadLimiter,
     uploadDoctorProfile.single("profilePicture"),
     doctorController.uploadProfilePicture
 );

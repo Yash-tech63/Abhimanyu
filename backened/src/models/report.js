@@ -36,4 +36,7 @@ const reportSchema = new mongoose.Schema(
     }
 );
 
+// Report list is always queried per patient, newest first.
+reportSchema.index({ patient: 1, createdAt: -1 });
+
 module.exports = mongoose.model("Report", reportSchema);

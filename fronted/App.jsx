@@ -1,6 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
+import { io } from 'socket.io-client';
 import { AppView, Language } from '../backened/types';
 import { translations } from '../backened/i18n';
+import { SERVER_URL } from './services/api';
+import {
+  isConsultationOpen,
+  requestNotificationPermission,
+  showCallNotification,
+  startRingtone,
+  stopRingtone,
+} from './services/callAlerts';
+import IncomingCallBanner from './components/IncomingCallBanner';
 import Navbar from './components/Navbar';
 import Logo from './components/Logo';
 import Hero from './components/Hero';
@@ -36,6 +46,81 @@ const App = () => {
   const [showDoctorAuth, setShowDoctorAuth] = useState(false);
   const [equipmentInitialMode, setEquipmentInitialMode] = useState('buy');
   const [isChatbotOpen, setIsChatbotOpen] = useState(false);
+
+  // Global incoming-call prompt (patient side). Lives here so a call is
+  // visible from any page, not just the profile/consultation screen.
+  const [incomingCall, setIncomingCall] = useState(null);
+  const [pendingCall, setPendingCall] = useState(null);
+  const [pendingConsultationId, setPendingConsultationId] = useState(null);
+  const [authTick, setAuthTick] = useState(0);
+  const callSocketRef = useRef(null);
+
+  useEffect(() => {
+    // The doctor portal has its own listener; avoid a duplicate patient
+    // banner appearing over it.
+    if (showDoctorAuth) return undefined;
+
+    const authToken =
+      localStorage.getItem('token') ||
+      localStorage.getItem('authToken') ||
+      localStorage.getItem('accessToken');
+    if (!authToken) return undefined;
+
+    const socket = io(SERVER_URL, {
+      auth: { token: authToken },
+      transports: ['websocket', 'polling'],
+    });
+    callSocketRef.current = socket;
+
+    socket.on('incoming_call', (payload = {}) => {
+      // The open consultation window already rings for this call.
+      if (isConsultationOpen(payload.tokenId)) return;
+
+      setIncomingCall(payload);
+      startRingtone();
+      showCallNotification({
+        title: 'Incoming video call',
+        body: `${payload.fromName || 'Your doctor'} is calling you.`,
+      });
+    });
+
+    socket.on('incoming_call_cancelled', () => {
+      setIncomingCall(null);
+      stopRingtone();
+    });
+
+    const handleAuthChanged = () => setAuthTick((value) => value + 1);
+    window.addEventListener('authChanged', handleAuthChanged);
+
+    return () => {
+      window.removeEventListener('authChanged', handleAuthChanged);
+      stopRingtone();
+      callSocketRef.current = null;
+      socket.disconnect();
+    };
+  }, [showDoctorAuth, authTick]);
+
+  const joinIncomingCall = () => {
+    const payload = incomingCall;
+    if (!payload) return;
+    requestNotificationPermission();
+    stopRingtone();
+    setIncomingCall(null);
+    // Keep the offer so the consultation can auto-answer on mount.
+    setPendingCall(payload);
+    setPendingConsultationId(String(payload.tokenId || '') || null);
+    setCurrentView(AppView.PROFILE);
+  };
+
+  const declineIncomingCall = () => {
+    const tokenId = incomingCall?.tokenId;
+    if (tokenId && callSocketRef.current) {
+      callSocketRef.current.emit('call_rejected', { tokenId });
+    }
+    stopRingtone();
+    setIncomingCall(null);
+    setPendingCall(null);
+  };
 
   // Global Cart State & Storage Persistence
   const [cart, setCart] = useState(() => storage.getCartItems());
@@ -182,7 +267,17 @@ const App = () => {
       case AppView.DIET_PLAN: return <DietPlanView onBack={() => setCurrentView(AppView.HOME)} />;
       case AppView.YOGA: return <YogaView onBack={() => setCurrentView(AppView.HOME)} />;
       case AppView.ACCOUNT: return <div className="py-20"><RecordsSection onNavigate={setCurrentView} lang={lang} /></div>;
-      case AppView.PROFILE: return <ProfileView onBack={() => setCurrentView(AppView.ACCOUNT)} />;
+      case AppView.PROFILE: return (
+        <ProfileView
+          onBack={() => setCurrentView(AppView.ACCOUNT)}
+          initialTokenId={pendingConsultationId}
+          initialCall={pendingCall}
+          onInitialTokenHandled={() => {
+            setPendingConsultationId(null);
+            setPendingCall(null);
+          }}
+        />
+      );
       case AppView.LAB_REPORTS: return <LabReportsView onBack={() => setCurrentView(AppView.ACCOUNT)} />;
       case AppView.PRESCRIPTIONS: return <PrescriptionsView onBack={() => setCurrentView(AppView.ACCOUNT)} onLaunchScanner={() => setCurrentView(AppView.SCANNER)} />;
       case AppView.VITALS: return <VitalsView onBack={() => setCurrentView(AppView.ACCOUNT)} />;
@@ -196,6 +291,14 @@ const App = () => {
 
   return (
     <div className="min-h-screen bg-[#f8fafc] dark:bg-[#070b14] transition-colors duration-500 flex flex-col font-sans relative">
+      <IncomingCallBanner
+        call={incomingCall}
+        fallbackName="Your doctor"
+        joinLabel="Accept"
+        onJoin={joinIncomingCall}
+        onDecline={declineIncomingCall}
+      />
+
       <Navbar
         currentView={currentView}
         setView={setCurrentView}
@@ -275,12 +378,6 @@ const App = () => {
             setShowLogin(false);
             setShowDoctorAuth(true);
           }}
-        />
-      )}
-
-      {showDoctorAuth && (
-        <Doctor
-          onClose={() => setShowDoctorAuth(false)}
         />
       )}
 

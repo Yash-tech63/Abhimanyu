@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 
 const opdTokenSchema = new mongoose.Schema(
@@ -41,10 +42,13 @@ const opdTokenSchema = new mongoose.Schema(
             required: true,
         },
 
+        // Appointment and consultation status
         status: {
             type: String,
             enum: [
                 "booked",
+                "accepted",
+                "rejected",
                 "waiting",
                 "called",
                 "in-consultation",
@@ -54,6 +58,19 @@ const opdTokenSchema = new mongoose.Schema(
             ],
             default: "booked",
         },
+
+        // Chat or video consultation preference
+        consultationMode: {
+            type: String,
+            enum: ["chat", "video", "both"],
+            default: "both",
+        },
+
+        acceptedAt: Date,
+        rejectedAt: Date,
+
+        consultationStartedAt: Date,
+        consultationCompletedAt: Date,
 
         symptoms: {
             type: String,
@@ -67,23 +84,52 @@ const opdTokenSchema = new mongoose.Schema(
             default: "",
         },
 
-        checkedInAt: {
-            type: Date,
+        checkedInAt: Date,
+
+        queuePosition: {
+            type: Number,
+            default: null,
         },
 
-        consultationStartedAt: {
-            type: Date,
-        },
-
-        consultationCompletedAt: {
-            type: Date,
-        },
+        // Live consultation chat (only usable once the doctor accepts).
+        // Messages are persisted so either side can reload the conversation.
+        messages: [
+            {
+                senderId: {
+                    type: mongoose.Schema.Types.ObjectId,
+                    required: true,
+                },
+                senderRole: {
+                    type: String,
+                    enum: ["patient", "doctor"],
+                    required: true,
+                },
+                message: {
+                    type: String,
+                    required: true,
+                    trim: true,
+                    maxlength: 2000,
+                },
+                createdAt: {
+                    type: Date,
+                    default: Date.now,
+                },
+            },
+        ],
     },
-    {
-        timestamps: true,
-    }
+    { timestamps: true }
 );
 
-const OPDToken = mongoose.model("OPDToken", opdTokenSchema);
+// Query paths used by booking, queue and doctor/patient dashboards.
+opdTokenSchema.index({ patientId: 1, appointmentDate: -1 });
+opdTokenSchema.index({ doctorId: 1, appointmentDate: -1 });
+opdTokenSchema.index({ status: 1, appointmentDate: 1 });
+opdTokenSchema.index({
+    doctorId: 1,
+    hospitalName: 1,
+    department: 1,
+    appointmentDate: 1,
+    tokenNumber: -1,
+});
 
-module.exports = OPDToken;
+module.exports = mongoose.model("OPDToken", opdTokenSchema);

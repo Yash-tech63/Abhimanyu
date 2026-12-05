@@ -1,8 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
-import api from '../services/api';
+import { io } from 'socket.io-client';
+
+import api, { SERVER_URL } from '../services/api';
 
 import { storage } from '../services/storageService';
+
+import {
+  requestNotificationPermission,
+} from '../services/callAlerts';
+
+import LiveConsultation from './LiveConsultation';
 
 
 
@@ -102,7 +110,7 @@ const normalizeProfile = (user = {}) => {
 
 
 
-const ProfileView = ({ onBack }) => {
+const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandled }) => {
 
 
 
@@ -115,6 +123,12 @@ const ProfileView = ({ onBack }) => {
 
   const [appointments, setAppointments] = useState([]);
   const [appointmentsLoading, setAppointmentsLoading] = useState(true);
+  const [selectedAppointment, setSelectedAppointment] = useState(null);
+  // Offer received on the global call banner; lets the consultation answer
+  // immediately when the patient presses Accept.
+  const [initialCallOffer, setInitialCallOffer] = useState(null);
+  const [consultationNotice, setConsultationNotice] = useState('');
+  const profileSocketRef = useRef(null);
 
   const [reports, setReports] = useState([]);
 
@@ -299,6 +313,155 @@ const ProfileView = ({ onBack }) => {
 
     loadProfileAndAppointments();
   }, []);
+
+  // Live appointment updates: when a doctor accepts/rejects, the server
+  // emits to this patient's personal socket room.
+  useEffect(() => {
+    const authToken =
+      localStorage.getItem('token') ||
+      localStorage.getItem('authToken') ||
+      localStorage.getItem('accessToken');
+    if (!authToken) return undefined;
+
+    const socket = io(SERVER_URL, {
+      auth: { token: authToken },
+      transports: ['websocket', 'polling'],
+    });
+    profileSocketRef.current = socket;
+
+    const applyTokenUpdate = (updatedToken, noticeText) => {
+      if (!updatedToken) return;
+      const updatedId = String(
+        updatedToken._id || updatedToken.id || updatedToken.tokenId || ''
+      );
+      if (!updatedId) return;
+      const matches = (appointment) =>
+        [appointment?._id, appointment?.tokenId, appointment?.id]
+          .filter(Boolean)
+          .some((value) => String(value) === updatedId);
+      setAppointments((prev) =>
+        prev.map((appointment) =>
+          matches(appointment) ? { ...appointment, ...updatedToken } : appointment
+        )
+      );
+      setSelectedAppointment((prev) =>
+        prev && matches(prev) ? { ...prev, ...updatedToken } : prev
+      );
+      if (noticeText) setConsultationNotice(noticeText);
+    };
+
+    socket.on('appointment_accepted', ({ token } = {}) => {
+      applyTokenUpdate(
+        token,
+        `🎉 Your doctor accepted appointment${
+          token?.tokenNumber ? ` #${token.tokenNumber}` : ''
+        } — open it below to chat or start a video call.`
+      );
+    });
+
+    socket.on('appointment_rejected', ({ tokenId, reason } = {}) => {
+      applyTokenUpdate(
+        { _id: tokenId, status: 'rejected' },
+        reason || 'Your appointment was rejected by the doctor.'
+      );
+    });
+
+    return () => {
+      profileSocketRef.current = null;
+      socket.disconnect();
+    };
+  }, []);
+
+  const initialTokenFetchRef = useRef(false);
+
+  // Opened from the global "incoming call" banner in App.jsx.
+  useEffect(() => {
+    if (!initialTokenId) {
+      initialTokenFetchRef.current = false;
+      return;
+    }
+    const wanted = String(initialTokenId);
+    const matches = (appointment) =>
+      [appointment?._id, appointment?.tokenId, appointment?.id]
+        .filter(Boolean)
+        .some((value) => String(value) === wanted);
+
+    const token = appointments.find(matches);
+    if (token) {
+      setInitialCallOffer(initialCall?.offer || null);
+      setSelectedAppointment({
+        ...token,
+        _id: token._id || token.tokenId || wanted,
+      });
+      onInitialTokenHandled?.();
+      return;
+    }
+
+    if (appointmentsLoading) return;
+
+    // The list may be stale or a fetch may have failed: retry once.
+    if (!initialTokenFetchRef.current) {
+      initialTokenFetchRef.current = true;
+      const patientId = profile?._id || profile?.id;
+      if (patientId) {
+        api
+          .get(`/opd/patient/${patientId}`)
+          .then((response) => {
+            const list =
+              response.data?.tokens ||
+              response.data?.appointments ||
+              response.data?.data?.tokens ||
+              response.data?.data?.appointments ||
+              response.data?.data ||
+              [];
+            if (Array.isArray(list)) setAppointments(list);
+          })
+          .catch(() => {
+            /* keep the current list */
+          });
+        return;
+      }
+    }
+
+    if (appointments.length) {
+      setConsultationNotice('This consultation is no longer available.');
+    }
+    setInitialCallOffer(null);
+    onInitialTokenHandled?.();
+  }, [
+    initialTokenId,
+    initialCall,
+    appointments,
+    appointmentsLoading,
+    profile?._id,
+    onInitialTokenHandled,
+  ]);
+
+  useEffect(() => {
+    const patientId = profile?._id || profile?.id;
+    if (!patientId) return undefined;
+
+    const refreshAppointments = async () => {
+      try {
+        const appointmentResponse = await api.get(`/opd/patient/${patientId}`);
+        const appointmentData =
+          appointmentResponse.data?.tokens ||
+          appointmentResponse.data?.appointments ||
+          appointmentResponse.data?.data?.tokens ||
+          appointmentResponse.data?.data?.appointments ||
+          appointmentResponse.data?.data ||
+          [];
+        if (Array.isArray(appointmentData)) {
+          setAppointments(appointmentData);
+        }
+      } catch {
+        /* keep showing the last known list */
+      }
+    };
+
+    const timer = setInterval(refreshAppointments, 10000);
+    return () => clearInterval(timer);
+  }, [profile?._id, profile?.id]);
 
   const handleReportUpload = async (event) => {
 
@@ -1995,6 +2158,12 @@ const ProfileView = ({ onBack }) => {
               )}
             </div>
 
+            {consultationNotice && (
+              <div className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">
+                {consultationNotice}
+              </div>
+            )}
+
             {appointmentsLoading ? (
               <div className="mt-5 rounded-xl bg-slate-50 p-5 text-center font-bold text-slate-500">
                 Loading appointments...
@@ -2050,6 +2219,18 @@ const ProfileView = ({ onBack }) => {
                     appointment.queuePosition ??
                     appointment.position;
 
+                  // For embedded appointments the OPD token id lives in
+                  // tokenId; for OPDToken documents _id is the token id.
+                  const appointmentId =
+                    appointment.tokenId || appointment._id || appointment.id;
+
+                  const canConsult = [
+                    "accepted",
+                    "waiting",
+                    "called",
+                    "in-consultation",
+                  ].includes(String(status).toLowerCase());
+
                   return (
                     <div
                       key={
@@ -2079,6 +2260,28 @@ const ProfileView = ({ onBack }) => {
                         >
                           {String(status).toUpperCase()}
                         </span>
+
+                        {canConsult && appointmentId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              requestNotificationPermission();
+                              setSelectedAppointment({
+                                ...appointment,
+                                _id: appointmentId,
+                              });
+                            }}
+                            className="w-fit rounded-full bg-emerald-600 px-4 py-2 text-sm font-black text-white shadow-sm transition hover:bg-emerald-700"
+                          >
+                            💬 Chat / 📹 Video with Doctor
+                          </button>
+                        )}
+
+                        {String(status).toLowerCase() === "booked" && (
+                          <p className="text-xs font-semibold text-slate-400">
+                            Waiting for doctor to accept — chat &amp; video unlock then.
+                          </p>
+                        )}
                       </div>
 
                       <div className="mt-5 grid gap-4 sm:grid-cols-2">
@@ -2359,6 +2562,23 @@ const ProfileView = ({ onBack }) => {
 
 
 
+
+      {selectedAppointment && (
+        <div className="fixed inset-0 z-[200] overflow-y-auto bg-slate-950/70 p-3 backdrop-blur-sm sm:p-6">
+          <div className="mx-auto max-w-6xl rounded-3xl bg-white p-3 shadow-2xl sm:p-5">
+            <LiveConsultation
+              key={selectedAppointment.tokenId || selectedAppointment._id}
+              appointmentToken={selectedAppointment}
+              role="patient"
+              initialOffer={initialCallOffer}
+              onBack={() => {
+                setSelectedAppointment(null);
+                setInitialCallOffer(null);
+              }}
+            />
+          </div>
+        </div>
+      )}
 
     </main>
 

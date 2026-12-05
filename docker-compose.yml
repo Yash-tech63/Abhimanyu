@@ -1,0 +1,66 @@
+name: abhimanyu
+
+services:
+  backend:
+    build:
+      context: ./backened
+    image: abhimanyu-backend:latest
+    container_name: abhimanyu-backend
+    restart: unless-stopped
+    init: true
+    env_file:
+      # MONGO_URI, JWT_SECRET, GOOGLE_*, EMAIL_*, CLOUDINARY_*, OTP_SECRET...
+      - ./backened/.env
+    environment:
+      NODE_ENV: production
+      PORT: "5000"
+      # Same-origin traffic goes through nginx, but keep these so direct
+      # API access and alternate ports still pass CORS.
+      CLIENT_URL: "${CLIENT_URL:-http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000}"
+    volumes:
+      # Persist report uploads across container rebuilds.
+      - backend_uploads:/app/src/uploads
+    ports:
+      # Exposed for direct API/socket access and debugging.
+      - "${BACKEND_PORT:-5000}:5000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:5000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 15s
+    networks:
+      - abhimanyu
+
+  frontend:
+    build:
+      context: ./fronted
+      additional_contexts:
+        # App.jsx and components import ../backened/types and ../backened/i18n.
+        backened: ./backened
+      args:
+        VITE_API_URL: /api
+    image: abhimanyu-frontend:latest
+    container_name: abhimanyu-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    networks:
+      - abhimanyu
+
+volumes:
+  backend_uploads:
+
+networks:
+  abhimanyu:
+    driver: bridge

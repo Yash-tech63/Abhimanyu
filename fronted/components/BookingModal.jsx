@@ -12,6 +12,15 @@ const BookingModal = ({ specialist, onClose, onConfirm }) => {
   const [selectedTime, setSelectedTime] = useState("");
   const [symptoms, setSymptoms] = useState("");
 
+  // Consultation preference: both = chat + video, chat = chat only, video = video only
+  const [consultationMode, setConsultationMode] = useState("both");
+
+  const consultationModeLabel = {
+    both: "Chat + Video Call",
+    chat: "Chat Only",
+    video: "Video Call Only",
+  };
+
   const [step, setStep] = useState("selection");
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState("");
@@ -240,6 +249,7 @@ const BookingModal = ({ specialist, onClose, onConfirm }) => {
         appointmentDate: selectedDate,
         estimatedTime: selectedTime,
         symptoms: symptoms?.trim() || "",
+        consultationMode,
       };
 
 
@@ -322,6 +332,10 @@ const BookingModal = ({ specialist, onClose, onConfirm }) => {
         time: selectedTime,
 
         symptoms: symptoms?.trim() || "",
+
+        consultationMode,
+
+        consultationModeLabel: consultationModeLabel[consultationMode],
 
         queuePosition:
           tokenData?.queuePosition,
@@ -744,6 +758,90 @@ const BookingModal = ({ specialist, onClose, onConfirm }) => {
 
             </div>
 
+            {/* CONSULTATION MODE */}
+
+            <div className="space-y-4">
+
+              <label className="text-xs font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest px-1">
+                Consultation Mode *
+              </label>
+
+              <div className="grid grid-cols-1 gap-3">
+
+                <button
+                  type="button"
+                  onClick={() => setConsultationMode("both")}
+                  className={`w-full p-4 rounded-2xl border-2 flex items-center gap-4 text-left transition-all ${consultationMode === "both"
+                      ? "border-[#2f80ed] bg-blue-50 dark:bg-blue-500/10"
+                      : "border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    }`}
+                >
+                  <span className="text-2xl">💬</span>
+                  <span className="flex-1">
+                    <span className="block font-black text-[#1e2a3a] dark:text-white">
+                      Chat + Video Call
+                    </span>
+                    <span className="block text-xs text-slate-500 mt-1">
+                      Chat and video consultation with your doctor.
+                    </span>
+                  </span>
+                  <span className="font-black text-[#2f80ed]">
+                    {consultationMode === "both" ? "✓" : "○"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setConsultationMode("chat")}
+                  className={`w-full p-4 rounded-2xl border-2 flex items-center gap-4 text-left transition-all ${consultationMode === "chat"
+                      ? "border-[#2f80ed] bg-blue-50 dark:bg-blue-500/10"
+                      : "border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    }`}
+                >
+                  <span className="text-2xl">💬</span>
+                  <span className="flex-1">
+                    <span className="block font-black text-[#1e2a3a] dark:text-white">
+                      Chat Only
+                    </span>
+                    <span className="block text-xs text-slate-500 mt-1">
+                      Consult with your doctor through messages.
+                    </span>
+                  </span>
+                  <span className="font-black text-[#2f80ed]">
+                    {consultationMode === "chat" ? "✓" : "○"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setConsultationMode("video")}
+                  className={`w-full p-4 rounded-2xl border-2 flex items-center gap-4 text-left transition-all ${consultationMode === "video"
+                      ? "border-[#2f80ed] bg-blue-50 dark:bg-blue-500/10"
+                      : "border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    }`}
+                >
+                  <span className="text-2xl">📹</span>
+                  <span className="flex-1">
+                    <span className="block font-black text-[#1e2a3a] dark:text-white">
+                      Video Call Only
+                    </span>
+                    <span className="block text-xs text-slate-500 mt-1">
+                      Consult with your doctor through a live video call.
+                    </span>
+                  </span>
+                  <span className="font-black text-[#2f80ed]">
+                    {consultationMode === "video" ? "✓" : "○"}
+                  </span>
+                </button>
+
+              </div>
+
+              <p className="text-xs text-slate-400 px-1">
+                Your selected consultation preference will be saved with this appointment.
+              </p>
+
+            </div>
+
             {/* SYMPTOMS */}
 
             <div className="space-y-3">
@@ -930,6 +1028,18 @@ const BookingModal = ({ specialist, onClose, onConfirm }) => {
 
               </div>
 
+              <div className="flex justify-between gap-4 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800">
+
+                <span className="text-sm text-slate-400">
+                  Consultation Mode
+                </span>
+
+                <span className="font-bold text-right text-[#1e2a3a] dark:text-white">
+                  {consultationModeLabel[consultationMode]}
+                </span>
+
+              </div>
+
               {symptoms && (
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800">
 
@@ -1112,6 +1222,18 @@ const BookingModal = ({ specialist, onClose, onConfirm }) => {
 
                 <span className="font-bold text-right text-[#1e2a3a] dark:text-white">
                   {selectedTime}
+                </span>
+
+              </div>
+
+              <div className="flex justify-between gap-4">
+
+                <span className="text-slate-400">
+                  Consultation
+                </span>
+
+                <span className="font-bold text-right text-[#1e2a3a] dark:text-white">
+                  {consultationModeLabel[consultationMode]}
                 </span>
 
               </div>

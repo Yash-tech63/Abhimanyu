@@ -101,10 +101,25 @@ const doctorSchema = new mongoose.Schema({
     isOnline: {
         type: Boolean,
         default: false // Useful for instant "Consult Now" features
+    },
+
+    // Brute-force lockout (not returned by default queries).
+    failedLoginAttempts: {
+        type: Number,
+        default: 0,
+        select: false
+    },
+    lockUntil: {
+        type: Date,
+        default: null,
+        select: false
     }
 }, {
     timestamps: true // Automatically adds createdAt and updatedAt fields
 });
+
+// Speeds up the public directory query (active doctors, highest rated first).
+doctorSchema.index({ isActive: 1, ratingAverage: -1 });
 
 // Compile the schema into a Model
 const Doctor = mongoose.model('Doctor', doctorSchema);

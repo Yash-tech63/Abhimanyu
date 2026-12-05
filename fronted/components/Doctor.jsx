@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import * as THREE from "three";
+import { io } from "socket.io-client";
 
-import api from "../services/api";
+import api, { SERVER_URL, getAuthToken } from "../services/api";
+import {
+    isConsultationOpen,
+    showCallNotification,
+    startRingtone,
+    stopRingtone,
+} from "../services/callAlerts";
+import IncomingCallBanner from "./IncomingCallBanner";
 import DoctorProfilePicture from "./DoctorProfilePicture";
+import DoctorChat from "./DoctorChat";
 
 /*
 
@@ -59,6 +68,8 @@ const API = {
     opdToday: "/opd/today",
     opdDelete: (tokenId) => `/opd/delete/${tokenId}`,
     opdUpdate: (tokenId) => `/opd/update/${tokenId}`,
+    opdAccept: (tokenId) => `/opd/${tokenId}/accept`,
+    opdReject: (tokenId) => `/opd/${tokenId}/reject`,
 
     updateProfile: "/doctors/update-profile",
 
@@ -486,6 +497,46 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
     const [opdTokens, setOpdTokens] = useState([]);
     const [opdLoading, setOpdLoading] = useState(false);
     const [opdActionLoading, setOpdActionLoading] = useState("");
+    const [selectedConsultationToken, setSelectedConsultationToken] = useState(null);
+    const [incomingCall, setIncomingCall] = useState(null);
+    const doctorSocketRef = useRef(null);
+
+    // Global incoming-call notifications: works even when the consultation
+    // room is closed (e.g. while browsing the OPD token list).
+    useEffect(() => {
+        const authToken = getAuthToken("doctor");
+        const doctorId = doctor?._id || doctor?.id || doctor?.doctorId;
+        if (!authToken || !doctorId) return undefined;
+
+        const socket = io(SERVER_URL, {
+            auth: { token: authToken },
+            transports: ["websocket", "polling"],
+        });
+        doctorSocketRef.current = socket;
+
+        socket.on("incoming_call", (payload = {}) => {
+            // The consultation room already shows its own incoming banner.
+            if (isConsultationOpen(payload.tokenId)) return;
+
+            setIncomingCall(payload);
+            startRingtone();
+            showCallNotification({
+                title: "Incoming video call",
+                body: `${payload.fromName || "Your patient"} is calling you. Open the consultation to join.`,
+            });
+        });
+
+        socket.on("incoming_call_cancelled", () => {
+            setIncomingCall(null);
+            stopRingtone();
+        });
+
+        return () => {
+            stopRingtone();
+            doctorSocketRef.current = null;
+            socket.disconnect();
+        };
+    }, [doctor?._id, doctor?.id, doctor?.doctorId]);
 
     const [error, setError] = useState("");
 
@@ -952,6 +1003,48 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         }
     };
 
+    const openIncomingCall = async () => {
+        const payload = incomingCall;
+        if (!payload) return;
+        stopRingtone();
+        setIncomingCall(null);
+
+        const tokenId = String(payload.tokenId || "");
+        const matches = (token) =>
+            [token?._id, token?.tokenId, token?.id]
+                .filter(Boolean)
+                .some((value) => String(value) === tokenId);
+
+        let token = opdTokens.find(matches);
+        if (!token) {
+            try {
+                const doctorId = doctor?._id || doctor?.id || doctor?.doctorId;
+                if (doctorId) {
+                    const response = await api.get(`/opd/doctor/${doctorId}`);
+                    const list = response?.data?.tokens || [];
+                    setOpdTokens(list);
+                    token = list.find(matches);
+                }
+            } catch {
+                /* fall through */
+            }
+        }
+
+        if (token) {
+            setDashboardTab("OPD");
+            setSelectedConsultationToken(token);
+        }
+    };
+
+    const declineIncomingCall = () => {
+        const tokenId = incomingCall?.tokenId;
+        if (tokenId && doctorSocketRef.current) {
+            doctorSocketRef.current.emit("call_rejected", { tokenId });
+        }
+        stopRingtone();
+        setIncomingCall(null);
+    };
+
     const updateOPDStatus = async (token, status) => {
         const tokenId = token?._id || token?.id;
         if (!tokenId) return;
@@ -962,6 +1055,45 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         } catch (err) {
             console.error("OPD STATUS ERROR:", err);
             setError(getErrorMessage(err, "Unable to update token status."));
+        } finally {
+            setOpdActionLoading("");
+        }
+    };
+
+    // Accepting unlocks the live chat/video room for both sides and
+    // drops the doctor straight into it.
+    const acceptOPDToken = async (token) => {
+        const tokenId = token?._id || token?.id;
+        if (!tokenId) return;
+        try {
+            setOpdActionLoading(tokenId);
+            const response = await api.patch(API.opdAccept(tokenId));
+            const acceptedToken = response?.data?.token || { ...token, status: "accepted" };
+            setOpdTokens((prev) =>
+                prev.map((item) =>
+                    (item?._id || item?.id) === tokenId ? acceptedToken : item
+                )
+            );
+            setSelectedConsultationToken(acceptedToken);
+        } catch (err) {
+            console.error("OPD ACCEPT ERROR:", err);
+            setError(getErrorMessage(err, "Unable to accept appointment."));
+        } finally {
+            setOpdActionLoading("");
+        }
+    };
+
+    const rejectOPDToken = async (token) => {
+        const tokenId = token?._id || token?.id;
+        if (!tokenId) return;
+        if (!window.confirm(`Reject appointment for token #${token?.tokenNumber ?? ""}?`)) return;
+        try {
+            setOpdActionLoading(tokenId);
+            await api.patch(API.opdReject(tokenId), { reason: "Doctor is unavailable" });
+            await loadOPDTokens();
+        } catch (err) {
+            console.error("OPD REJECT ERROR:", err);
+            setError(getErrorMessage(err, "Unable to reject appointment."));
         } finally {
             setOpdActionLoading("");
         }
@@ -983,7 +1115,19 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         }
     };
 
-    const renderOPDTokens = () => (
+    const renderOPDTokens = () => {
+        if (selectedConsultationToken) {
+            return (
+                <DoctorChat
+                    token={selectedConsultationToken}
+                    onBack={() => {
+                        setSelectedConsultationToken(null);
+                        loadOPDTokens();
+                    }}
+                />
+            );
+        }
+        return (
         <div>
             <div className="mb-6 flex items-center justify-between gap-3">
                 <div>
@@ -1014,6 +1158,9 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
                                         <div><p className="text-xs font-bold text-slate-400">STATUS</p><p className="font-bold capitalize text-slate-800">{status.replace(/-/g, " ")}</p><p className="text-xs text-slate-500">{token.department || "OPD"}</p></div>
                                     </div>
                                     <div className="flex flex-wrap gap-2">
+                                        {status === "booked" && <button type="button" disabled={busy} onClick={() => acceptOPDToken(token)} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-black text-white disabled:opacity-50">Accept & Consult</button>}
+                                        {status === "booked" && <button type="button" disabled={busy} onClick={() => rejectOPDToken(token)} className="rounded-lg border border-red-200 px-3 py-2 text-xs font-black text-red-600 disabled:opacity-50">Reject</button>}
+                                        {["accepted", "waiting", "called", "in-consultation"].includes(status) && <button type="button" onClick={() => setSelectedConsultationToken(token)} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-black text-white hover:bg-emerald-700">💬 Chat / 📹 Video</button>}
                                         {status !== "completed" && status !== "cancelled" && <button type="button" disabled={busy} onClick={() => updateOPDStatus(token, "completed")} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-black text-white disabled:opacity-50">Complete</button>}
                                         {status !== "cancelled" && <button type="button" disabled={busy} onClick={() => deleteOPDToken(token)} className="rounded-lg bg-red-600 px-3 py-2 text-xs font-black text-white disabled:opacity-50">Cancel Token</button>}
                                     </div>
@@ -1024,7 +1171,8 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
                 </div>
             )}
         </div>
-    );
+        );
+    };
 
 
     const updateProfile = async (e) => {
@@ -2361,6 +2509,14 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
             <div className="fixed inset-0 z-[100] overflow-auto">
 
                 <DoctorBackground />
+
+                <IncomingCallBanner
+                    call={incomingCall}
+                    fallbackName="Your patient"
+                    onJoin={openIncomingCall}
+                    onDecline={declineIncomingCall}
+                    zIndexClass="z-[300]"
+                />
 
                 {renderDashboard()}
 

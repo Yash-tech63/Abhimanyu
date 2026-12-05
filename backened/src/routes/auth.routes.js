@@ -19,15 +19,25 @@ const {
     "../middleware/auth.middleware"
 );
 
+const {
+    loginLimiter,
+    registerLimiter,
+    googleLoginLimiter,
+} = require(
+    "../middleware/rateLimit"
+);
+
 // REGISTER
 router.post(
     "/register",
+    registerLimiter,
     registerPatient
 );
 
 // LOGIN
 router.post(
     "/login",
+    loginLimiter,
     loginPatient
 );
 
@@ -46,6 +56,7 @@ router.put(
 
 router.post(
     "/google",
+    googleLoginLimiter,
     googleLogin
 );
 

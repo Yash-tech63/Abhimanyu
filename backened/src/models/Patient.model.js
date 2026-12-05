@@ -126,6 +126,18 @@ const PatientSchema = new mongoose.Schema(
             type: String,
             default: "patient",
         },
+
+        // Brute-force lockout (not returned by default queries).
+        failedLoginAttempts: {
+            type: Number,
+            default: 0,
+            select: false,
+        },
+        lockUntil: {
+            type: Date,
+            default: null,
+            select: false,
+        },
         appointments: [
             {
                 tokenId: {
@@ -160,6 +172,10 @@ const PatientSchema = new mongoose.Schema(
         timestamps: true,
     }
 );
+
+// Login / registration lookups and per-user report/appointment queries.
+PatientSchema.index({ phone: 1 });
+PatientSchema.index({ "appointments.doctorId": 1 });
 
 module.exports = mongoose.model(
     "Patient",

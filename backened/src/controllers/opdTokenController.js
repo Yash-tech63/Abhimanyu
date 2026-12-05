@@ -1,6 +1,18 @@
 const OPDToken = require("../models/OPDtoken.model");
 const sendOPDEmail = require("../../utils/sendOPDEmail");
 const patientModel = require("../models/Patient.model")
+
+// Bounded pagination so a single request can never load the whole
+// collection into memory. Callers can override with ?limit=&page=.
+const getPagination = (req, defaultLimit = 200, maxLimit = 500) => {
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(parsedLimit)
+        ? Math.min(Math.max(parsedLimit, 1), maxLimit)
+        : defaultLimit;
+    const parsedPage = Number.parseInt(req.query.page, 10);
+    const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+    return { limit, skip: (page - 1) * limit, page };
+};
 // ==========================================
 // CREATE OPD TOKEN
 // ==========================================
@@ -28,6 +40,14 @@ const createOPDToken = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "All required fields are required",
+            });
+        }
+
+        // A patient may only book for their own account.
+        if (!req.user?.id || String(req.user.id) !== String(patientId)) {
+            return res.status(403).json({
+                success: false,
+                message: "You can only create appointments for your own account",
             });
         }
 
@@ -97,7 +117,7 @@ const createOPDToken = async (req, res) => {
             status: "booked",
         });
         // Update patient profile with appointment
-        const updatedPatient = await patientModel.findByIdAndUpdate(
+        await patientModel.findByIdAndUpdate(
             patientId,
             {
                 $push: {
@@ -115,10 +135,8 @@ const createOPDToken = async (req, res) => {
             { new: true }
         );
 
-        console.log("UPDATED PATIENT:", updatedPatient);
-
-        // Send email
-        await sendOPDEmail({
+        // Email is best-effort and must not delay/fail the booking.
+        sendOPDEmail({
             email: patient.email,
             name: patient.name,
             tokenNumber,
@@ -127,7 +145,9 @@ const createOPDToken = async (req, res) => {
             estimatedTime,
             queuePosition,
             status: token.status,
-        });
+        }).catch((error) =>
+            console.error("OPD email failed:", error.message)
+        );
 
         // Success response
         return res.status(201).json({
@@ -156,13 +176,24 @@ const createOPDToken = async (req, res) => {
 const getPatientTokens = async (req, res) => {
     try {
         const { patientId } = req.params;
+        const { limit, skip } = getPagination(req);
+
+        if (!req.user?.id || String(req.user.id) !== String(patientId)) {
+            return res.status(403).json({
+                success: false,
+                message: "You can only view your own appointments",
+            });
+        }
 
         const tokens = await OPDToken.find({
             patientId,
         })
             .populate("hospitalName", "name address")
             .populate("doctorId", "name specialization")
-            .sort({ appointmentDate: -1 });
+            .sort({ appointmentDate: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean();
 
         return res.status(200).json({
             success: true,
@@ -226,10 +257,24 @@ const getTodayQueue = async (req, res) => {
             filter.department = department;
         }
 
+        // Doctors may only read their own queue.
+        if (doctorId && String(doctorId) !== String(req.user.id)) {
+            return res.status(403).json({
+                success: false,
+                message: "You can only view your own queue",
+            });
+        }
+        filter.doctorId = req.user.id;
+
+        const { limit, skip } = getPagination(req);
+
         const queue = await OPDToken.find(filter)
             .populate("patientId", "name email phone")
             .populate("doctorId", "name specialization")
-            .sort({ tokenNumber: 1 });
+            .sort({ tokenNumber: 1 })
+            .skip(skip)
+            .limit(limit)
+            .lean();
 
         return res.status(200).json({
             success: true,
@@ -384,17 +429,21 @@ const getDoctorTokens = async (req, res) => {
     try {
         const { doctorId } = req.params;
 
-        console.log("================================");
-        console.log("DOCTOR TOKEN REQUEST");
-        console.log("DOCTOR ID RECEIVED:", doctorId);
-        console.log("================================");
-
         if (!doctorId) {
             return res.status(400).json({
                 success: false,
                 message: "Doctor ID is required",
             });
         }
+
+        if (!req.user?.id || String(req.user.id) !== String(doctorId)) {
+            return res.status(403).json({
+                success: false,
+                message: "You can only view your own appointments",
+            });
+        }
+
+        const { limit, skip } = getPagination(req);
 
         const tokens = await OPDToken.find({
             doctorId: doctorId,
@@ -410,10 +459,10 @@ const getDoctorTokens = async (req, res) => {
             .sort({
                 appointmentDate: -1,
                 tokenNumber: 1,
-            });
-
-        console.log("FOUND TOKENS:", tokens.length);
-        console.log("TOKENS:", tokens);
+            })
+            .skip(skip)
+            .limit(limit)
+            .lean();
 
         return res.status(200).json({
             success: true,
@@ -431,4 +480,172 @@ const getDoctorTokens = async (req, res) => {
         });
     }
 };
-module.exports = { createOPDToken, getOPDToken, getTodayQueue, getPatientTokens, updateTokenStatus, cancelOPDToken, getDoctorTokens }
+
+
+// GET LIVE CONSULTATION CHAT HISTORY (participant only, via middleware)
+const getTokenMessages = async (req, res) => {
+    try {
+        const activeStatuses = ["accepted", "waiting", "called", "in-consultation"];
+        return res.status(200).json({
+            success: true,
+            tokenId: req.opdToken._id,
+            status: req.opdToken.status,
+            isActive: activeStatuses.includes(req.opdToken.status),
+            messages: req.opdToken.messages || [],
+        });
+    } catch (error) {
+        console.error("Get token messages error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to fetch consultation messages",
+        });
+    }
+};
+
+// DOCTOR ACCEPTS APPOINTMENT
+const acceptAppointment = async (req, res) => {
+    try {
+        const { tokenId } = req.params;
+
+        // req.doctor is populated by requireDoctorParticipant middleware;
+        // fall back to the decoded JWT id for safety.
+        const doctorId = req.doctor?._id || req.user?.id || req.user?._id;
+
+        if (!doctorId) {
+            return res.status(401).json({
+                success: false,
+                message: "Doctor authentication required",
+            });
+        }
+
+        const token = await OPDToken.findOne({
+            _id: tokenId,
+            doctorId,
+        });
+
+        if (!token) {
+            return res.status(404).json({
+                success: false,
+                message: "Appointment not found",
+            });
+        }
+
+        if (token.status !== "booked") {
+            return res.status(400).json({
+                success: false,
+                message: "This appointment cannot be accepted",
+            });
+        }
+
+        token.status = "accepted";
+        token.acceptedAt = new Date();
+
+        await token.save();
+
+        const populatedToken = await OPDToken.findById(token._id)
+            .populate("patientId", "name email phone")
+            .populate("doctorId", "name specialization");
+
+        // Notify both users if Socket.IO is configured
+        const io = req.app.get("io");
+
+        if (io) {
+            const payload = { token: populatedToken };
+            // Consultation room (open in the live-consultation UI) plus each
+            // participant's personal room (auto-joined on socket connect),
+            // so the patient is notified even outside the consultation UI.
+            io.to(`appointment_${token._id}`).emit("appointment_accepted", payload);
+            io.to(`user_${token.patientId}`).emit("appointment_accepted", payload);
+            io.to(`user_${token.doctorId}`).emit("appointment_accepted", payload);
+            io.to(`patient_${token.patientId}`).emit("appointment_accepted", payload);
+            io.to(`appointment_${token._id}`).emit("appointment_status", {
+                tokenId: token._id,
+                status: token.status,
+                token: populatedToken,
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Appointment accepted successfully",
+            token: populatedToken,
+        });
+    } catch (error) {
+        console.error("Accept appointment error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to accept appointment",
+        });
+    }
+};
+
+
+// DOCTOR REJECTS APPOINTMENT
+const rejectAppointment = async (req, res) => {
+    try {
+        const { tokenId } = req.params;
+        const { reason } = req.body;
+
+        const doctorId = req.doctor?._id || req.user?.id || req.user?._id;
+
+        if (!doctorId) {
+            return res.status(401).json({
+                success: false,
+                message: "Doctor authentication required",
+            });
+        }
+
+        const token = await OPDToken.findOne({
+            _id: tokenId,
+            doctorId,
+            status: "booked",
+        });
+
+        if (!token) {
+            return res.status(404).json({
+                success: false,
+                message: "Pending appointment not found",
+            });
+        }
+
+        token.status = "rejected";
+        token.rejectedAt = new Date();
+        token.notes = reason || "";
+
+        await token.save();
+
+        const io = req.app.get("io");
+
+        if (io) {
+            const payload = {
+                tokenId: token._id,
+                reason: reason || "Doctor is unavailable",
+            };
+            io.to(`appointment_${token._id}`).emit("appointment_rejected", payload);
+            io.to(`user_${token.patientId}`).emit("appointment_rejected", payload);
+            io.to(`patient_${token.patientId}`).emit("appointment_rejected", payload);
+            io.to(`appointment_${token._id}`).emit("appointment_status", {
+                tokenId: token._id,
+                status: token.status,
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Appointment rejected",
+            token,
+        });
+    } catch (error) {
+        console.error("Reject appointment error:", error);
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to reject appointment",
+        });
+    }
+};
+
+
+
+module.exports = { createOPDToken, acceptAppointment, rejectAppointment, getOPDToken, getTodayQueue, getPatientTokens, updateTokenStatus, cancelOPDToken, getDoctorTokens, getTokenMessages }
