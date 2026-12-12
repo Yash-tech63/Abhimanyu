@@ -216,7 +216,7 @@ export default function LiveConsultation({
       setIsMuted(false);
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = stream;
-        localVideoRef.current.play().catch(() => {});
+        localVideoRef.current.play().catch(() => { });
       }
       return stream;
     }
@@ -234,7 +234,7 @@ export default function LiveConsultation({
     setIsMuted(false);
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = stream;
-      localVideoRef.current.play().catch(() => {});
+      localVideoRef.current.play().catch(() => { });
     }
     return stream;
   }, []);
@@ -288,7 +288,7 @@ export default function LiveConsultation({
         }
         if (remoteVideoRef.current) {
           remoteVideoRef.current.srcObject = remoteStreamRef.current;
-          remoteVideoRef.current.play().catch(() => {});
+          remoteVideoRef.current.play().catch(() => { });
         }
         setRemoteActive(true);
       };
@@ -523,7 +523,7 @@ export default function LiveConsultation({
       if (payload?.status) setStatus(payload.status);
       setNotice(
         payload?.message ||
-          "Consultation unlocks after the doctor accepts the appointment."
+        "Consultation unlocks after the doctor accepts the appointment."
       );
     });
 
@@ -715,20 +715,18 @@ export default function LiveConsultation({
         </div>
         <div className="flex items-center gap-2">
           <span
-            className={`rounded-full px-3 py-1 text-xs font-black uppercase tracking-wide ${
-              isActive
+            className={`rounded-full px-3 py-1 text-xs font-black uppercase tracking-wide ${isActive
                 ? "bg-emerald-50 text-emerald-600"
                 : status === "rejected" || status === "cancelled"
                   ? "bg-red-50 text-red-600"
                   : "bg-amber-50 text-amber-600"
-            }`}
+              }`}
           >
             {formatStatus(status)}
           </span>
           <span
-            className={`rounded-full px-3 py-1 text-xs font-bold ${
-              socketConnected ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-500"
-            }`}
+            className={`rounded-full px-3 py-1 text-xs font-bold ${socketConnected ? "bg-blue-50 text-blue-600" : "bg-slate-100 text-slate-500"
+              }`}
           >
             {socketConnected ? "● Live" : "Connecting…"}
           </span>
@@ -761,9 +759,8 @@ export default function LiveConsultation({
               ref={remoteVideoRef}
               autoPlay
               playsInline
-              className={`h-full w-full object-cover ${
-                remoteActive ? "block" : "hidden"
-              }`}
+              className={`h-full w-full object-cover ${remoteActive ? "block" : "hidden"
+                }`}
             />
             {!remoteActive && (
               <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
@@ -823,9 +820,8 @@ export default function LiveConsultation({
                   autoPlay
                   muted
                   playsInline
-                  className={`aspect-[4/3] w-full object-cover ${
-                    hasLocalStream && !isVideoOff ? "block" : "hidden"
-                  }`}
+                  className={`aspect-[4/3] w-full object-cover ${hasLocalStream && !isVideoOff ? "block" : "hidden"
+                    }`}
                 />
                 {(!hasLocalStream || isVideoOff) && (
                   <div className="flex aspect-[4/3] items-center justify-center text-xs font-bold text-slate-300">
@@ -866,18 +862,16 @@ export default function LiveConsultation({
             <button
               type="button"
               onClick={toggleMute}
-              className={`rounded-xl px-4 py-2.5 text-sm font-bold ${
-                isMuted ? "bg-red-500 text-white" : "bg-white/10 hover:bg-white/20"
-              }`}
+              className={`rounded-xl px-4 py-2.5 text-sm font-bold ${isMuted ? "bg-red-500 text-white" : "bg-white/10 hover:bg-white/20"
+                }`}
             >
               {isMuted ? "🔇 Unmute" : "🎙️ Mute"}
             </button>
             <button
               type="button"
               onClick={toggleVideo}
-              className={`rounded-xl px-4 py-2.5 text-sm font-bold ${
-                isVideoOff ? "bg-red-500 text-white" : "bg-white/10 hover:bg-white/20"
-              }`}
+              className={`rounded-xl px-4 py-2.5 text-sm font-bold ${isVideoOff ? "bg-red-500 text-white" : "bg-white/10 hover:bg-white/20"
+                }`}
             >
               {isVideoOff ? "📷 Camera On" : "📹 Camera Off"}
             </button>
@@ -914,11 +908,10 @@ export default function LiveConsultation({
                     className={`flex flex-col ${mine ? "items-end" : "items-start"}`}
                   >
                     <div
-                      className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                        mine
+                      className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${mine
                           ? "rounded-br-md bg-blue-600 text-white"
                           : "rounded-bl-md bg-slate-100 text-slate-800"
-                      }`}
+                        }`}
                     >
                       {item.message}
                     </div>
