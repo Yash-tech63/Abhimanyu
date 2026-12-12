@@ -696,4 +696,12 @@ if (require.main === module) {
     process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-module.exports = app;
+// Vercel invokes an exported (req, res) handler. Feed those requests through
+// the HTTP server that Socket.IO is attached to, otherwise /socket.io/* would
+// only reach Express and return 404. Locally the same server is used by
+// server.listen() above.
+const vercelHandler = (req, res) => server.emit("request", req, res);
+
+module.exports = vercelHandler;
+module.exports.app = app;
+module.exports.server = server;

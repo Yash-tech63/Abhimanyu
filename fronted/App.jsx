@@ -324,14 +324,16 @@ const App = () => {
       />
 
       <main className="flex-1 w-full relative">
-        {renderView()}
+        <Suspense fallback={<ViewLoader />}>{renderView()}</Suspense>
 
         {/* Floating Action Buttons Cluster (AI Chatbot placed directly ABOVE Ambulance SOS) */}
         <div className="fixed bottom-6 right-6 z-[150] flex flex-col items-end gap-3">
           {/* Floating Health Assistant AI Popup Window */}
           {isChatbotOpen && (
             <div className="animate-in slide-in-from-bottom-5 duration-300 shadow-2xl mb-2">
-              <HealthAssistant lang={lang} onClose={() => setIsChatbotOpen(false)} />
+              <Suspense fallback={null}>
+                <HealthAssistant lang={lang} onClose={() => setIsChatbotOpen(false)} />
+              </Suspense>
             </div>
           )}
 
@@ -384,19 +386,21 @@ const App = () => {
       )}
 
       {showLogin && (
-        <LoginForm
-          onClose={() => setShowLogin(false)}
-          onDoctorClick={() => {
-            setShowLogin(false);
-            setShowDoctorAuth(true);
-          }}
-        />
+        <Suspense fallback={null}>
+          <LoginForm
+            onClose={() => setShowLogin(false)}
+            onDoctorClick={() => {
+              setShowLogin(false);
+              setShowDoctorAuth(true);
+            }}
+          />
+        </Suspense>
       )}
 
       {showDoctorAuth && (
-        <Doctor
-          onClose={() => setShowDoctorAuth(false)}
-        />
+        <Suspense fallback={null}>
+          <Doctor onClose={() => setShowDoctorAuth(false)} />
+        </Suspense>
       )}
 
       <footer className="bg-white dark:bg-[#070b14] border-t dark:border-white/5 py-12 px-6">

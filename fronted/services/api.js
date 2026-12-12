@@ -23,10 +23,21 @@ const configuredSocketUrl = (import.meta.env.VITE_SOCKET_URL || "")
     .trim()
     .replace(/\/+$/, "");
 
+// On localhost the nginx/dev proxy serves /socket.io. On a deployed SPA we
+// use the real backend host directly (Vercel cannot host a WebSocket server).
+const isLocalHost =
+    typeof window !== "undefined" &&
+    /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+
+const defaultSocketUrl =
+    import.meta.env.PROD && !isLocalHost
+        ? "https://abhimanyu-vm6l.vercel.app"
+        : undefined;
+
 export const SERVER_URL = configuredSocketUrl
     ? configuredSocketUrl
     : API_URL.startsWith("/")
-        ? undefined
+        ? defaultSocketUrl
         : API_URL.replace(/\/api\/?$/, "");
 
 
@@ -51,7 +62,9 @@ export const getAuthToken = (role) => {
 
 
 export const SOCKET_OPTIONS = {
-    transports: ["websocket", "polling"],
+    // Polling first is more reliable on hosts that cannot upgrade to
+    // WebSockets (Vercel); socket.io still upgrades when possible.
+    transports: ["polling", "websocket"],
     withCredentials: true,
     reconnection: true,
     reconnectionAttempts: 5,

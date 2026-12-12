@@ -82,9 +82,27 @@ FRONTEND_PORT=80
 BACKEND_PORT=5001
 ```
 
-The frontend build uses `VITE_API_URL=/api` (set as a build arg in
-`docker-compose.yml`), which is what makes the app same-origin.
+The frontend build uses `VITE_API_BASE=/api` (set as a build arg in
+`docker-compose.yml`), which is what makes the app same-origin. On localhost
+the same origin also serves `/socket.io` through nginx.
 
+| Frontend build var  | Default (production)                   | Description                                  |
+| ------------------- | --------------------------------------- | -------------------------------------------- |
+| `VITE_API_BASE`     | `/api`                                  | API base. Use `/api` for a same-origin proxy |
+| `VITE_SOCKET_URL`   | `https://abhimanyu-vm6l.vercel.app`     | Socket.IO/realtime host for the deployed SPA |
+
+Do **not** set the old `VITE_API_URL` variable in the Vercel dashboard: a
+stale value can point the app at a deleted deployment. `VITE_API_BASE` is the
+supported override and `/api` is proxied by `fronted/vercel.json`.
+
+## Vercel deployment
+
+`fronted/vercel.json` rewrites `/api/*` to the live backend, so the browser
+talks to one origin and CORS is a non-issue. Live chat/video use
+`VITE_SOCKET_URL` (the Socket.IO server host). Vercel serverless functions
+cannot keep WebSockets open reliably: for production chat/video, point
+`VITE_SOCKET_URL` at a long-running host (Render/Railway/VPS) and allow the
+frontend origin in `backened/src/config/cors.js`.
 ## Notes
 
 - **Uploads** are persisted in the `backend_uploads` named volume at
