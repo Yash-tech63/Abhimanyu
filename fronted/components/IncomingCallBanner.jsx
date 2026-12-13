@@ -29,6 +29,13 @@ export default function IncomingCallBanner({
           {call.fromName || fallbackName} is calling
           {call.tokenNumber ? ` · Token #${call.tokenNumber}` : ""}
         </p>
+        {typeof Notification !== "undefined" &&
+          Notification.permission === "denied" && (
+            <p className="mt-1 text-[11px] font-semibold text-amber-600">
+              Browser notifications blocked — allow them in site settings for
+              background alerts.
+            </p>
+          )}
       </div>
       <div className="flex shrink-0 gap-2">
         <button

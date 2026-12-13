@@ -497,6 +497,9 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
     const [opdActionLoading, setOpdActionLoading] = useState("");
     const [selectedConsultationToken, setSelectedConsultationToken] = useState(null);
     const [incomingCall, setIncomingCall] = useState(null);
+    // Offer held from the global call banner so the consultation room can
+    // auto-answer as soon as the doctor presses "Join call".
+    const [pendingCall, setPendingCall] = useState(null);
     const doctorSocketRef = useRef(null);
 
     // Global incoming-call notifications: works even when the consultation
@@ -1006,6 +1009,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         if (!payload) return;
         stopRingtone();
         setIncomingCall(null);
+        setPendingCall(payload);
 
         const tokenId = String(payload.tokenId || "");
         const matches = (token) =>
@@ -1118,8 +1122,10 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
             return (
                 <DoctorChat
                     token={selectedConsultationToken}
+                    initialCall={pendingCall}
                     onBack={() => {
                         setSelectedConsultationToken(null);
+                        setPendingCall(null);
                         loadOPDTokens();
                     }}
                 />

@@ -123,6 +123,7 @@ const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandle
 
   const [appointments, setAppointments] = useState([]);
   const [appointmentsLoading, setAppointmentsLoading] = useState(true);
+  const [appointmentsError, setAppointmentsError] = useState("");
   const [selectedAppointment, setSelectedAppointment] = useState(null);
   // Offer received on the global call banner; lets the consultation answer
   // immediately when the patient presses Accept.
@@ -165,6 +166,7 @@ const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandle
       try {
         setLoading(true);
         setError("");
+        setAppointmentsError("");
 
         const profileResponse = await api.get("/auth/profile");
 
@@ -221,6 +223,12 @@ const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandle
               "APPOINTMENT LOAD ERROR:",
               appointmentError.response?.data ||
               appointmentError.message
+            );
+            setAppointmentsError(
+              appointmentError.response?.status === 401 ||
+              appointmentError.response?.status === 403
+                ? "Aapka session purana hai. Please Logout karke dobara login karein."
+                : "Appointments load nahi ho paye. Please thodi der baad retry karein."
             );
 
             setAppointments(
@@ -287,6 +295,12 @@ const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandle
                   "FALLBACK APPOINTMENT LOAD ERROR:",
                   appointmentError.response?.data ||
                   appointmentError.message
+                );
+                setAppointmentsError(
+                  appointmentError.response?.status === 401 ||
+                  appointmentError.response?.status === 403
+                    ? "Aapka session purana hai. Please Logout karke dobara login karein."
+                    : "Appointments load nahi ho paye. Please thodi der baad retry karein."
                 );
               }
             }
@@ -2161,6 +2175,12 @@ const ProfileView = ({ onBack, initialTokenId, initialCall, onInitialTokenHandle
             {consultationNotice && (
               <div className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">
                 {consultationNotice}
+              </div>
+            )}
+
+            {appointmentsError && (
+              <div className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-sm font-bold text-amber-700">
+                {appointmentsError}
               </div>
             )}
 
