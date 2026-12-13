@@ -532,7 +532,51 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
             stopRingtone();
         });
 
+        // Serverless hosts (Vercel) cannot hold a socket open; poll REST for
+        // calls ringing for this doctor. No requests while the socket works.
+        let pollBusy = false;
+        let shownTokenId = null;
+        const pollIncoming = async () => {
+            if (socket.connected || pollBusy) return;
+            pollBusy = true;
+            try {
+                const response = await api.get("/opd/calls/incoming");
+                const calls = response.data?.calls || [];
+                const call = calls.find((item) => !isConsultationOpen(item.tokenId));
+                if (!call) {
+                    if (shownTokenId) {
+                        shownTokenId = null;
+                        setIncomingCall(null);
+                        stopRingtone();
+                    }
+                    return;
+                }
+                if (shownTokenId === call.tokenId) return;
+                shownTokenId = call.tokenId;
+                const payload = {
+                    tokenId: call.tokenId,
+                    offer: call.offer,
+                    fromRole: call.callerRole,
+                    fromName: call.callerName,
+                    tokenNumber: call.tokenNumber,
+                    department: call.department,
+                };
+                setIncomingCall(payload);
+                startRingtone();
+                showCallNotification({
+                    title: "Incoming video call",
+                    body: `${payload.fromName || "Your patient"} is calling you. Open the consultation to join.`,
+                });
+            } catch {
+                /* keep polling quietly */
+            } finally {
+                pollBusy = false;
+            }
+        };
+        const pollTimer = setInterval(pollIncoming, 5000);
+
         return () => {
+            clearInterval(pollTimer);
             stopRingtone();
             doctorSocketRef.current = null;
             socket.disconnect();
@@ -1040,8 +1084,12 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
 
     const declineIncomingCall = () => {
         const tokenId = incomingCall?.tokenId;
-        if (tokenId && doctorSocketRef.current) {
-            doctorSocketRef.current.emit("call_rejected", { tokenId });
+        if (tokenId) {
+            if (doctorSocketRef.current?.connected) {
+                doctorSocketRef.current.emit("call_rejected", { tokenId });
+            } else {
+                doctorApi.post(`/opd/${tokenId}/call/decline`).catch(() => {});
+            }
         }
         stopRingtone();
         setIncomingCall(null);

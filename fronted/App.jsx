@@ -2,7 +2,7 @@ import React, { lazy, Suspense, useRef, useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { AppView, Language } from '../backened/types';
 import { translations } from '../backened/i18n';
-import { SERVER_URL, SOCKET_OPTIONS } from './services/api';
+import api, { SERVER_URL, SOCKET_OPTIONS } from './services/api';
 import {
   isConsultationOpen,
   requestNotificationPermission,
@@ -101,11 +101,55 @@ const App = () => {
       stopRingtone();
     });
 
+    // Fallback for serverless hosts (Vercel): the socket cannot stay
+    // connected there, so ask REST for calls ringing for this user.
+    // On hosts with a healthy socket this never fires a request.
+    let pollBusy = false;
+    let shownTokenId = null;
+    const pollIncoming = async () => {
+      if (socket.connected || pollBusy) return;
+      pollBusy = true;
+      try {
+        const response = await api.get('/opd/calls/incoming');
+        const calls = response.data?.calls || [];
+        const call = calls.find((item) => !isConsultationOpen(item.tokenId));
+        if (!call) {
+          if (shownTokenId) {
+            shownTokenId = null;
+            setIncomingCall(null);
+            stopRingtone();
+          }
+          return;
+        }
+        if (shownTokenId === call.tokenId) return;
+        shownTokenId = call.tokenId;
+        setIncomingCall({
+          tokenId: call.tokenId,
+          offer: call.offer,
+          fromRole: call.callerRole,
+          fromName: call.callerName,
+          tokenNumber: call.tokenNumber,
+          department: call.department,
+        });
+        startRingtone();
+        showCallNotification({
+          title: 'Incoming video call',
+          body: `${call.callerName || 'Your doctor'} is calling you.`,
+        });
+      } catch {
+        /* keep polling quietly */
+      } finally {
+        pollBusy = false;
+      }
+    };
+    const pollTimer = setInterval(pollIncoming, 5000);
+
     const handleAuthChanged = () => setAuthTick((value) => value + 1);
     window.addEventListener('authChanged', handleAuthChanged);
 
     return () => {
       window.removeEventListener('authChanged', handleAuthChanged);
+      clearInterval(pollTimer);
       stopRingtone();
       callSocketRef.current = null;
       socket.disconnect();
@@ -126,8 +170,12 @@ const App = () => {
 
   const declineIncomingCall = () => {
     const tokenId = incomingCall?.tokenId;
-    if (tokenId && callSocketRef.current) {
-      callSocketRef.current.emit('call_rejected', { tokenId });
+    if (tokenId) {
+      if (callSocketRef.current?.connected) {
+        callSocketRef.current.emit('call_rejected', { tokenId });
+      } else {
+        api.post(`/opd/${tokenId}/call/decline`).catch(() => {});
+      }
     }
     stopRingtone();
     setIncomingCall(null);

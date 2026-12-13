@@ -32,6 +32,29 @@ import {
 
 const ACTIVE_STATUSES = ["accepted", "waiting", "called", "in-consultation"];
 
+// Vercel (serverless) cannot keep a Socket.IO connection open, so the room
+// switches to HTTP polling. Set localStorage.abhimanyu_realtime = "rest" to
+// force this mode locally for testing.
+const FORCE_REST_MODE = () => {
+  try {
+    return localStorage.getItem("abhimanyu_realtime") === "rest";
+  } catch {
+    return false;
+  }
+};
+
+const decodeTokenUserId = (token) => {
+  try {
+    const part = String(token || "").split(".")[1];
+    if (!part) return "";
+    const padded = part.replace(/-/g, "+").replace(/_/g, "/");
+    const json = JSON.parse(atob(padded));
+    return String(json.id || json._id || "");
+  } catch {
+    return "";
+  }
+};
+
 const ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
@@ -113,6 +136,13 @@ export default function LiveConsultation({
     appointmentToken?._id || appointmentToken?.id || appointmentToken?.tokenId;
 
   const authToken = getAuthToken(role);
+  const myUserId = decodeTokenUserId(authToken);
+  const authHeadersRef = useRef(
+    authToken ? { Authorization: `Bearer ${authToken}` } : undefined
+  );
+  authHeadersRef.current = authToken
+    ? { Authorization: `Bearer ${authToken}` }
+    : undefined;
 
   const otherParty =
     role === "doctor"
@@ -141,6 +171,10 @@ export default function LiveConsultation({
   const [messages, setMessages] = useState([]);
   const [chatInput, setChatInput] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
+  // True when the room is running on the HTTP polling fallback instead of
+  // Socket.IO (serverless deployments such as Vercel).
+  const [restMode, setRestMode] = useState(false);
+  const restModeRef = useRef(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -163,6 +197,14 @@ export default function LiveConsultation({
   // offer when we join the room (for calls opened from the global banner), so
   // this lets us ignore the duplicate instead of rejecting our own call.
   const acceptedOfferSdpRef = useRef(null);
+  // Set once the caller has applied the answer received from polling.
+  const answerAppliedRef = useRef(false);
+  // ICE candidates already applied/queued from polling.
+  const seenIceRef = useRef(new Set());
+  // REST mode: candidates gathered before the offer/answer is stored on the
+  // server (the CallSession document does not exist yet) are buffered here.
+  const restIceQueueRef = useRef([]);
+  const restSessionReadyRef = useRef(false);
   const pendingIceRef = useRef(
     Array.isArray(initialCandidates) ? [...initialCandidates] : []
   );
@@ -170,8 +212,11 @@ export default function LiveConsultation({
   // getUserMedia call inside a user gesture for stricter browsers).
   const initialStreamRef = useRef(initialStream || null);
   // If the component mounts with an offer, answer automatically once the
-  // socket has joined the appointment room.
+  // socket has joined the appointment room (or polling mode is active).
   const autoAcceptRef = useRef(Boolean(initialOffer));
+  // Latest acceptCall implementation, so the polling transport (started once)
+  // always calls the current version without re-running its interval.
+  const acceptCallRef = useRef(null);
   const callStateRef = useRef("idle");
   const statusRef = useRef(status);
 
@@ -200,6 +245,58 @@ export default function LiveConsultation({
       setMessages((prev) => mergeMessages(prev, list));
     }
   }, []);
+
+  // Socket.IO is unusable on serverless hosts (Vercel). When the socket
+  // cannot connect, transparently switch to the REST/polling transport.
+  const enableRestFallback = useCallback(() => {
+    if (restModeRef.current) return;
+    restModeRef.current = true;
+    setRestMode(true);
+    setSocketConnected(true);
+    setError("");
+    // An offer may have been handed over by the global call banner; answer it
+    // now that polling is available.
+    if (autoAcceptRef.current && incomingOfferRef.current) {
+      autoAcceptRef.current = false;
+      setTimeout(() => acceptCallRef.current?.(), 0);
+    }
+  }, []);
+
+  // True when a request should go over HTTP instead of the socket.
+  const useRestTransport = useCallback(
+    () => restModeRef.current || !socketRef.current?.connected,
+    []
+  );
+
+  const applyRemoteCandidate = useCallback(async (candidate) => {
+    if (!candidate) return;
+    const pc = peerConnectionRef.current;
+    if (!pc || pc.remoteDescription == null) {
+      pendingIceRef.current.push(candidate);
+      return;
+    }
+    try {
+      await pc.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      /* stale candidate — ignore */
+    }
+  }, []);
+
+  // REST mode: send the candidates buffered before the CallSession existed.
+  const flushRestIceQueue = useCallback(() => {
+    restSessionReadyRef.current = true;
+    const queue = restIceQueueRef.current;
+    restIceQueueRef.current = [];
+    queue.forEach((candidate) => {
+      api
+        .post(
+          `/opd/${tokenId}/call/ice`,
+          { candidate },
+          { headers: authHeadersRef.current }
+        )
+        .catch(() => { });
+    });
+  }, [tokenId]);
 
   // ---- media helpers -------------------------------------------------
 
@@ -260,6 +357,21 @@ export default function LiveConsultation({
     setRemoteActive(false);
   }, []);
 
+  const resetCallState = useCallback(
+    (noticeText) => {
+      stopRingtone();
+      acceptedOfferSdpRef.current = null;
+      answerAppliedRef.current = false;
+      incomingOfferRef.current = null;
+      restIceQueueRef.current = [];
+      restSessionReadyRef.current = false;
+      cleanupPeerConnection();
+      updateCallState("idle");
+      if (noticeText) setNotice(noticeText);
+    },
+    [cleanupPeerConnection, updateCallState]
+  );
+
   const createPeerConnection = useCallback(
     (stream) => {
       cleanupPeerConnection();
@@ -269,12 +381,27 @@ export default function LiveConsultation({
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
       pc.onicecandidate = (event) => {
-        if (event.candidate && socketRef.current) {
-          socketRef.current.emit("ice_candidate", {
-            tokenId,
-            candidate: event.candidate.toJSON ? event.candidate.toJSON() : event.candidate,
-          });
+        if (!event.candidate) return;
+        const candidate = event.candidate.toJSON
+          ? event.candidate.toJSON()
+          : event.candidate;
+        if (restModeRef.current || !socketRef.current?.connected) {
+          // The CallSession may not exist yet (offer/answer not saved), so
+          // buffer until the signalling request succeeds.
+          if (!restSessionReadyRef.current) {
+            restIceQueueRef.current.push(candidate);
+            return;
+          }
+          api
+            .post(
+              `/opd/${tokenId}/call/ice`,
+              { candidate },
+              { headers: authHeadersRef.current }
+            )
+            .catch(() => { });
+          return;
         }
+        socketRef.current.emit("ice_candidate", { tokenId, candidate });
       };
 
       pc.ontrack = (event) => {
@@ -298,7 +425,7 @@ export default function LiveConsultation({
           updateCallState("connected");
           setNotice("");
         } else if (
-          ["disconnected", "failed", "closed"].includes(pc.connectionState) &&
+          ["failed", "closed"].includes(pc.connectionState) &&
           callStateRef.current !== "idle"
         ) {
           cleanupPeerConnection();
@@ -327,15 +454,24 @@ export default function LiveConsultation({
 
   const endCall = useCallback(
     (notify = true) => {
-      if (notify && socketRef.current) {
-        socketRef.current.emit("end_call", { tokenId });
+      if (notify) {
+        if (useRestTransport()) {
+          api
+            .post(`/opd/${tokenId}/call/end`, {}, { headers: authHeadersRef.current })
+            .catch(() => { });
+        } else {
+          socketRef.current?.emit("end_call", { tokenId });
+        }
       }
       stopRingtone();
       incomingOfferRef.current = null;
+      answerAppliedRef.current = false;
+      restIceQueueRef.current = [];
+      restSessionReadyRef.current = false;
       cleanupPeerConnection();
       updateCallState("idle");
     },
-    [tokenId, cleanupPeerConnection, updateCallState]
+    [tokenId, cleanupPeerConnection, updateCallState, useRestTransport]
   );
 
   // ---- call actions ----------------------------------------------------
@@ -344,17 +480,37 @@ export default function LiveConsultation({
     setError("");
     setNotice("");
     acceptedOfferSdpRef.current = null;
+    answerAppliedRef.current = false;
     requestNotificationPermission();
     try {
       const stream = await ensureLocalStream();
       const pc = createPeerConnection(stream);
+      restIceQueueRef.current = [];
+      restSessionReadyRef.current = false;
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       updateCallState("calling");
-      socketRef.current?.emit("call_offer", {
-        tokenId,
-        offer: pc.localDescription,
-      });
+      if (useRestTransport()) {
+        api
+          .post(
+            `/opd/${tokenId}/call/offer`,
+            { offer: pc.localDescription },
+            { headers: authHeadersRef.current }
+          )
+          .then(() => flushRestIceQueue())
+          .catch((callError) => {
+            updateCallState("idle");
+            setError(
+              callError.response?.data?.message ||
+              "Could not start the call. Please retry."
+            );
+          });
+      } else {
+        socketRef.current?.emit("call_offer", {
+          tokenId,
+          offer: pc.localDescription,
+        });
+      }
       setNotice(
         role === "doctor"
           ? "Calling patient… they will see an incoming-call prompt."
@@ -380,6 +536,9 @@ export default function LiveConsultation({
     acceptedOfferSdpRef.current = offer.sdp || null;
     try {
       const stream = await ensureLocalStream();
+      if (useRestTransport()) {
+        restIceQueueRef.current = [];
+      }
       // createPeerConnection() -> cleanupPeerConnection() resets
       // pendingIceRef, so keep the candidates that arrived while ringing.
       const bufferedIce = pendingIceRef.current.slice();
@@ -392,10 +551,23 @@ export default function LiveConsultation({
       await pc.setLocalDescription(answer);
       await flushPendingIce();
       updateCallState("connecting");
-      socketRef.current?.emit("call_answer", {
-        tokenId,
-        answer: pc.localDescription,
-      });
+      if (useRestTransport()) {
+        api
+          .post(
+            `/opd/${tokenId}/call/answer`,
+            { answer: pc.localDescription },
+            { headers: authHeadersRef.current }
+          )
+          .then(() => flushRestIceQueue())
+          .catch(() => {
+            setError("Could not answer the call. Please retry.");
+          });
+      } else {
+        socketRef.current?.emit("call_answer", {
+          tokenId,
+          answer: pc.localDescription,
+        });
+      }
       setNotice("Connecting…");
     } catch (callError) {
       // If the offer is still in hand (media/permission failure) go back to
@@ -406,9 +578,16 @@ export default function LiveConsultation({
       setError(describeMediaError(callError));
     }
   };
+  acceptCallRef.current = acceptCall;
 
   const declineCall = () => {
-    socketRef.current?.emit("call_rejected", { tokenId });
+    if (useRestTransport()) {
+      api
+        .post(`/opd/${tokenId}/call/decline`, {}, { headers: authHeadersRef.current })
+        .catch(() => { });
+    } else {
+      socketRef.current?.emit("call_rejected", { tokenId });
+    }
     stopRingtone();
     acceptedOfferSdpRef.current = null;
     incomingOfferRef.current = null;
@@ -463,13 +642,35 @@ export default function LiveConsultation({
         console.warn("Consultation history load failed:", historyError);
       });
 
+    // Serverless hosts (Vercel) cannot hold a Socket.IO connection. Start in
+    // polling mode immediately when explicitly forced (used for testing).
+    if (FORCE_REST_MODE()) {
+      enableRestFallback();
+      return undefined;
+    }
+
     const socket = io(SERVER_URL, {
       ...SOCKET_OPTIONS,
       auth: { token: authToken || "" },
     });
     socketRef.current = socket;
 
+    // If no real connection is established in a few seconds, assume the host
+    // dropped the socket and switch to HTTP polling.
+    let restTimer;
+    restTimer = setTimeout(() => {
+      enableRestFallback();
+    }, 7000);
+
     socket.on("connect", () => {
+      clearTimeout(restTimer);
+      if (restModeRef.current) {
+        // The room already switched to the REST transport (serverless host
+        // briefly reported a connection). Stay on polling so a flapping
+        // socket cannot drop the call mid-way.
+        setSocketConnected(true);
+        return;
+      }
       setSocketConnected(true);
       setError("");
       socket.emit("join_appointment", { tokenId });
@@ -485,10 +686,15 @@ export default function LiveConsultation({
     socket.on("disconnect", () => setSocketConnected(false));
 
     socket.on("connect_error", () => {
+      clearTimeout(restTimer);
       setSocketConnected(false);
-      setError(
-        "Could not connect to the live consultation. Your session may have expired — please login again."
-      );
+      // Stop retrying a transport the host cannot serve and use polling.
+      enableRestFallback();
+      try {
+        socket.disconnect();
+      } catch {
+        /* ignore */
+      }
     });
 
     socket.on("consultation_history", (payload) => {
@@ -654,6 +860,131 @@ export default function LiveConsultation({
     return () => clearInterval(timer);
   }, [isActive, status, tokenId, authToken]);
 
+  // ---- HTTP polling transport (serverless hosts) ------------------------
+  // Socket.IO sessions cannot survive on Vercel-style serverless functions,
+  // so after `enableRestFallback()` the room keeps working through REST:
+  // chat messages are re-fetched and WebRTC offer/answer/ICE live in the
+  // CallSession document on the server.
+  useEffect(() => {
+    if (!restMode || !tokenId) return undefined;
+
+    let stopped = false;
+    let callBusy = false;
+
+    const pollMessages = async () => {
+      try {
+        const response = await api.get(`/opd/${tokenId}/messages`, {
+          headers: authHeadersRef.current,
+        });
+        if (stopped) return;
+        appendMessages(response.data?.messages || []);
+        if (response.data?.status) setStatus(response.data.status);
+      } catch {
+        /* keep polling quietly */
+      }
+    };
+
+    const pollCall = async () => {
+      if (callBusy) return;
+      callBusy = true;
+      try {
+        const response = await api.get(`/opd/${tokenId}/call`, {
+          headers: authHeadersRef.current,
+        });
+        if (stopped) return;
+        const call = response.data?.call;
+
+        if (!call) {
+          // No active call document: end any local call still in progress.
+          if (callStateRef.current !== "idle") {
+            resetCallState("Call ended.");
+          }
+          return;
+        }
+
+        // Apply ICE candidates produced by the other side.
+        for (const entry of call.candidates || []) {
+          if (!entry?.candidate || entry.role === role) continue;
+          const key = `${entry.role}:${
+            entry.candidate.candidate || JSON.stringify(entry.candidate)
+          }`;
+          if (seenIceRef.current.has(key)) continue;
+          seenIceRef.current.add(key);
+          await applyRemoteCandidate(entry.candidate);
+        }
+
+        if (call.status === "ended" || call.status === "declined") {
+          if (callStateRef.current !== "idle") {
+            resetCallState(
+              call.status === "declined" ? "Call declined." : "Call ended."
+            );
+          }
+          return;
+        }
+
+        const isIncoming = String(call.callerId) !== myUserId;
+
+        if (isIncoming && call.status === "ringing" && call.offer) {
+          if (callStateRef.current === "idle") {
+            incomingOfferRef.current = call.offer;
+            updateCallState("incoming");
+            setNotice("Incoming video call…");
+            startRingtone();
+            showCallNotification({
+              title: "Incoming video call",
+              body: `${otherName} is calling you. Open the consultation to accept.`,
+            });
+          } else if (
+            callStateRef.current === "incoming" &&
+            !incomingOfferRef.current
+          ) {
+            incomingOfferRef.current = call.offer;
+          }
+        }
+
+        if (!isIncoming && call.status === "answered" && call.answer) {
+          const pc = peerConnectionRef.current;
+          // Apply the answer exactly once per call; re-applying it on every
+          // poll throws InvalidStateError and can tear down a live call.
+          if (
+            pc &&
+            call.answer.sdp &&
+            !answerAppliedRef.current &&
+            pc.signalingState === "have-local-offer"
+          ) {
+            answerAppliedRef.current = true;
+            try {
+              await pc.setRemoteDescription(
+                new RTCSessionDescription(call.answer)
+              );
+              await flushPendingIce();
+              updateCallState("connecting");
+            } catch (answerError) {
+              answerAppliedRef.current = false;
+              console.warn("Failed to apply polled call answer:", answerError);
+            }
+          }
+        }
+      } catch {
+        /* keep polling quietly */
+      } finally {
+        callBusy = false;
+      }
+    };
+
+    pollCall();
+    const timer = setInterval(() => {
+      pollCall();
+      pollMessages();
+    }, 2000);
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restMode, tokenId, myUserId, role, otherName]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
@@ -677,17 +1008,31 @@ export default function LiveConsultation({
       setNotice("Consultation unlocks after the doctor accepts the appointment.");
       return;
     }
-    if (!socketRef.current?.connected) {
-      setError("Live connection is not ready yet. Please wait a moment and retry.");
+    setError("");
+    setChatInput("");
+    if (useRestTransport()) {
+      api
+        .post(
+          `/opd/${tokenId}/messages`,
+          { message: text },
+          { headers: authHeadersRef.current }
+        )
+        .then((response) => {
+          if (response.data?.message) appendMessages([response.data.message]);
+        })
+        .catch((sendError) => {
+          setError(
+            sendError.response?.data?.message ||
+            "Message could not be sent. Please retry."
+          );
+        });
       return;
     }
-    setError("");
-    socketRef.current.emit("send_message", {
+    socketRef.current?.emit("send_message", {
       tokenId,
       message: text,
       sender: role,
     });
-    setChatInput("");
   };
 
   const handleBack = () => {

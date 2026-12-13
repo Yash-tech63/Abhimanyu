@@ -1,5 +1,7 @@
 const mongoose = require("mongoose");
 const OPDToken = require("../models/OPDtoken.model");
+const CallSession = require("../models/CallSession.model");
+const Doctor = require("../models/doctor.model");
 const sendOPDEmail = require("../../utils/sendOPDEmail");
 const patientModel = require("../models/Patient.model");
 
@@ -698,4 +700,407 @@ const rejectAppointment = async (req, res) => {
 
 
 
-module.exports = { createOPDToken, acceptAppointment, rejectAppointment, getOPDToken, getTodayQueue, getPatientTokens, updateTokenStatus, cancelOPDToken, getDoctorTokens, getTokenMessages }
+// ==========================================
+// REST FALLBACK FOR SERVERS WITHOUT SOCKET.IO
+//
+// Vercel (and other serverless hosts) cannot keep a Socket.IO connection
+// alive. These endpoints mirror the socket handlers using MongoDB as the
+// shared state so chat and WebRTC signalling still work there.
+// ==========================================
+
+const CONSULTATION_ACTIVE_STATUSES = [
+    "accepted",
+    "waiting",
+    "called",
+    "in-consultation",
+];
+
+const isConsultationActive = (status) =>
+    CONSULTATION_ACTIVE_STATUSES.includes(String(status));
+
+const toPublicCall = (session) =>
+    session
+        ? {
+            tokenId: String(session.tokenId),
+            status: session.status,
+            callerId: String(session.callerId),
+            callerRole: session.callerRole,
+            callerName: session.callerName,
+            offer: session.offer || null,
+            answer: session.answer || null,
+            candidates: (session.candidates || []).map((entry) => ({
+                role: entry.role,
+                candidate: entry.candidate,
+            })),
+            tokenNumber: session.tokenNumber,
+            department: session.department,
+            updatedAt: session.updatedAt,
+        }
+        : null;
+
+const emitRoom = (req, room, event, payload) => {
+    try {
+        req.app.get("io")?.to(room).emit(event, payload);
+    } catch {
+        /* sockets are optional */
+    }
+};
+
+const emitUser = (req, userId, event, payload) => {
+    if (!userId) return;
+    try {
+        req.app.get("io")?.to(`user_${userId}`).emit(event, payload);
+    } catch {
+        /* sockets are optional */
+    }
+};
+
+const sendMessageRest = async (req, res) => {
+    try {
+        const token = req.opdToken;
+        const text =
+            typeof req.body?.message === "string" ? req.body.message.trim() : "";
+
+        if (!text) {
+            return res.status(400).json({ success: false, message: "Message is required" });
+        }
+        if (text.length > 2000) {
+            return res.status(400).json({ success: false, message: "Message is too long" });
+        }
+        if (!isConsultationActive(token.status)) {
+            return res.status(409).json({
+                success: false,
+                message: "Consultation unlocks after the doctor accepts the appointment",
+            });
+        }
+
+        const entry = {
+            senderId: req.user.id,
+            senderRole: req.participantRole,
+            message: text,
+            createdAt: new Date(),
+        };
+
+        const updated = await OPDToken.findByIdAndUpdate(
+            token._id,
+            { $push: { messages: { $each: [entry], $slice: -200 } } },
+            { new: true, projection: { messages: { $slice: -1 } } }
+        ).lean();
+
+        const saved = updated?.messages?.[0] || entry;
+        const payload = {
+            tokenId: String(token._id),
+            _id: saved._id || `${Date.now()}`,
+            id: saved._id || `${Date.now()}`,
+            message: saved.message,
+            text: saved.message,
+            sender: saved.senderRole,
+            senderRole: saved.senderRole,
+            senderId: String(saved.senderId),
+            createdAt: saved.createdAt,
+        };
+
+        emitRoom(req, `appointment_${token._id}`, "receive_message", payload);
+
+        return res.status(201).json({ success: true, message: payload });
+    } catch (error) {
+        console.error("REST send message error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to send message",
+        });
+    }
+};
+
+const startCallRest = async (req, res) => {
+    try {
+        const token = req.opdToken;
+        const offer = req.body?.offer;
+
+        if (!offer || !offer.sdp) {
+            return res.status(400).json({ success: false, message: "Call offer is required" });
+        }
+        if (!isConsultationActive(token.status)) {
+            return res.status(409).json({
+                success: false,
+                message: "Consultation unlocks after the doctor accepts the appointment",
+            });
+        }
+
+        const callerRole = req.participantRole;
+        const callerId = req.user.id;
+        const CallerModel = callerRole === "doctor" ? Doctor : patientModel;
+        let callerName = callerRole === "doctor" ? "Doctor" : "Patient";
+        try {
+            const caller = await CallerModel.findById(callerId).select("name").lean();
+            if (caller?.name) callerName = caller.name;
+        } catch {
+            /* cosmetic */
+        }
+
+        const session = await CallSession.findOneAndUpdate(
+            { tokenId: token._id },
+            {
+                $set: {
+                    patientId: token.patientId,
+                    doctorId: token.doctorId,
+                    callerId,
+                    callerRole,
+                    callerName,
+                    status: "ringing",
+                    offer,
+                    answer: null,
+                    candidates: [],
+                    tokenNumber: token.tokenNumber,
+                    department: token.department,
+                },
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        ).lean();
+
+        if (token.status === "accepted") {
+            const updatedToken = await OPDToken.findOneAndUpdate(
+                { _id: token._id, status: "accepted" },
+                {
+                    $set: { status: "in-consultation" },
+                    $min: { consultationStartedAt: new Date() },
+                },
+                { new: true, projection: { status: 1 } }
+            ).lean();
+            if (updatedToken) {
+                emitRoom(req, `appointment_${token._id}`, "appointment_status", {
+                    tokenId: String(token._id),
+                    status: updatedToken.status,
+                });
+            }
+        }
+
+        const calleeId =
+            callerRole === "doctor" ? String(token.patientId) : String(token.doctorId);
+
+        emitRoom(req, `appointment_${token._id}`, "call_offer", {
+            tokenId: String(token._id),
+            offer,
+            senderRole: callerRole,
+        });
+        emitUser(req, calleeId, "incoming_call", {
+            tokenId: String(token._id),
+            offer,
+            fromRole: callerRole,
+            fromName: callerName,
+            tokenNumber: token.tokenNumber,
+            department: token.department,
+        });
+
+        return res.status(201).json({ success: true, call: toPublicCall(session) });
+    } catch (error) {
+        console.error("REST call offer error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to start the call",
+        });
+    }
+};
+
+const getCallState = async (req, res) => {
+    try {
+        const session = await CallSession.findOne({ tokenId: req.opdToken._id }).lean();
+        return res.status(200).json({ success: true, call: toPublicCall(session) });
+    } catch (error) {
+        console.error("REST call state error:", error);
+        return res.status(500).json({ success: false, message: "Unable to read call state" });
+    }
+};
+
+const answerCallRest = async (req, res) => {
+    try {
+        const token = req.opdToken;
+        const answer = req.body?.answer;
+
+        if (!answer || !answer.sdp) {
+            return res.status(400).json({ success: false, message: "Call answer is required" });
+        }
+
+        const session = await CallSession.findOne({ tokenId: token._id });
+        if (!session) {
+            return res.status(404).json({ success: false, message: "No active call" });
+        }
+        if (String(session.callerId) === String(req.user.id)) {
+            return res.status(403).json({
+                success: false,
+                message: "The caller cannot answer their own call",
+            });
+        }
+
+        // Idempotent: polling clients may retry the same answer.
+        if (session.status === "answered" && session.answer?.sdp === answer.sdp) {
+            return res.status(200).json({ success: true, call: toPublicCall(session.toObject()) });
+        }
+        if (session.status !== "ringing" && session.status !== "answered") {
+            return res.status(409).json({ success: false, message: "This call is no longer active" });
+        }
+
+        session.status = "answered";
+        session.answer = answer;
+        await session.save();
+
+        emitRoom(req, `appointment_${token._id}`, "call_answer", {
+            tokenId: String(token._id),
+            answer,
+            senderRole: req.participantRole,
+        });
+
+        return res.status(200).json({ success: true, call: toPublicCall(session.toObject()) });
+    } catch (error) {
+        console.error("REST call answer error:", error);
+        return res.status(500).json({ success: false, message: "Unable to answer the call" });
+    }
+};
+
+const addCallIceRest = async (req, res) => {
+    try {
+        const token = req.opdToken;
+        const candidate = req.body?.candidate;
+        if (!candidate) {
+            return res.status(400).json({ success: false, message: "Candidate is required" });
+        }
+
+        const session = await CallSession.findOneAndUpdate(
+            { tokenId: token._id, status: { $in: ["ringing", "answered"] } },
+            {
+                $push: {
+                    candidates: {
+                        $each: [{ role: req.participantRole, candidate }],
+                        $slice: -150,
+                    },
+                },
+            },
+            { new: true }
+        );
+
+        if (!session) {
+            return res.status(404).json({ success: false, message: "No active call" });
+        }
+
+        emitRoom(req, `appointment_${token._id}`, "ice_candidate", {
+            tokenId: String(token._id),
+            candidate,
+            senderRole: req.participantRole,
+        });
+
+        return res.status(200).json({ success: true });
+    } catch (error) {
+        console.error("REST ICE error:", error);
+        return res.status(500).json({ success: false, message: "Unable to relay candidate" });
+    }
+};
+
+const finishCallRest = async (req, res, nextStatus) => {
+    const token = req.opdToken;
+    const session = await CallSession.findOneAndUpdate(
+        { tokenId: token._id, status: { $in: ["ringing", "answered"] } },
+        { $set: { status: nextStatus, offer: null, answer: null, candidates: [] } },
+        { new: true }
+    ).lean();
+
+    if (session) {
+        const otherUserId =
+            req.participantRole === "doctor"
+                ? String(token.patientId)
+                : String(token.doctorId);
+        const event = nextStatus === "declined" ? "call_rejected" : "call_ended";
+        emitRoom(req, `appointment_${token._id}`, event, {
+            tokenId: String(token._id),
+            senderRole: req.participantRole,
+        });
+        emitUser(req, otherUserId, "incoming_call_cancelled", {
+            tokenId: String(token._id),
+        });
+    }
+
+    return res.status(200).json({ success: true });
+};
+
+const endCallRest = async (req, res) => {
+    try {
+        return await finishCallRest(req, res, "ended");
+    } catch (error) {
+        console.error("REST end call error:", error);
+        return res.status(500).json({ success: false, message: "Unable to end the call" });
+    }
+};
+
+const declineCallRest = async (req, res) => {
+    try {
+        return await finishCallRest(req, res, "declined");
+    } catch (error) {
+        console.error("REST decline call error:", error);
+        return res.status(500).json({ success: false, message: "Unable to decline the call" });
+    }
+};
+
+// Global incoming-call lookup used by the polling fallback when the socket
+// never connects (e.g. the deployed Vercel site).
+const getIncomingCalls = async (req, res) => {
+    try {
+        const userId = req.user?.id;
+        if (!userId) {
+            return res.status(401).json({ success: false, message: "Authentication required" });
+        }
+
+        const [doctor, patient] = await Promise.all([
+            Doctor.findById(userId).select("_id").lean(),
+            patientModel.findById(userId).select("_id").lean(),
+        ]);
+
+        if (!doctor && !patient) {
+            return res.status(403).json({ success: false, message: "Account not found" });
+        }
+
+        const since = new Date(Date.now() - 75_000);
+        const query = {
+            status: "ringing",
+            createdAt: { $gte: since },
+            callerId: { $ne: userId },
+        };
+        if (doctor) query.doctorId = userId;
+        else query.patientId = userId;
+
+        const sessions = await CallSession.find(query)
+            .sort({ createdAt: -1 })
+            .limit(5)
+            .lean();
+
+        return res.status(200).json({
+            success: true,
+            calls: sessions.map(toPublicCall),
+        });
+    } catch (error) {
+        console.error("Incoming calls lookup error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to load incoming calls",
+        });
+    }
+};
+
+module.exports = {
+    createOPDToken,
+    acceptAppointment,
+    rejectAppointment,
+    getOPDToken,
+    getTodayQueue,
+    getPatientTokens,
+    updateTokenStatus,
+    cancelOPDToken,
+    getDoctorTokens,
+    getTokenMessages,
+    sendMessageRest,
+    startCallRest,
+    getCallState,
+    answerCallRest,
+    addCallIceRest,
+    endCallRest,
+    declineCallRest,
+    getIncomingCalls,
+};
