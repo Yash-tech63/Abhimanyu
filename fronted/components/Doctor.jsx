@@ -537,10 +537,10 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         let pollBusy = false;
         let shownTokenId = null;
         const pollIncoming = async () => {
-            if (socket.connected || pollBusy) return;
+            if (pollBusy) return;
             pollBusy = true;
             try {
-                const response = await api.get("/opd/calls/incoming");
+                const response = await doctorApi.get("/opd/calls/incoming");
                 const calls = response.data?.calls || [];
                 const call = calls.find((item) => !isConsultationOpen(item.tokenId));
                 if (!call) {

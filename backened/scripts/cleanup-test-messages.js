@@ -9,6 +9,10 @@ const TEST_TEXTS = [
     "REST reply from doctor",
     "Hello doctor, can you see me?",
     "Yes, video and audio are clear.",
+    "Call test: patient message live",
+    "Call test: doctor reply live",
+    "Doctor-initiated call works",
+    "Patient side confirms chat",
 ];
 
 (async () => {

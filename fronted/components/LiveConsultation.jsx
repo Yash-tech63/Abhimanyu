@@ -43,6 +43,23 @@ const FORCE_REST_MODE = () => {
   }
 };
 
+// Any host other than a local dev server is assumed to be a serverless
+// deployment (Vercel), where Socket.IO sessions cannot survive between
+// requests. There the room talks to the server over REST from the start
+// instead of waiting for a socket failure — a socket that *appears* to
+// connect but drops every later request would silently lose call answers
+// and chat messages.
+const USE_REST_BY_DEFAULT = () => {
+  if (FORCE_REST_MODE()) return true;
+  try {
+    return !["localhost", "127.0.0.1", "::1", ""].includes(
+      window.location.hostname
+    );
+  } catch {
+    return false;
+  }
+};
+
 const decodeTokenUserId = (token) => {
   try {
     const part = String(token || "").split(".")[1];
@@ -170,11 +187,13 @@ export default function LiveConsultation({
 
   const [messages, setMessages] = useState([]);
   const [chatInput, setChatInput] = useState("");
-  const [socketConnected, setSocketConnected] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(() =>
+    USE_REST_BY_DEFAULT()
+  );
   // True when the room is running on the HTTP polling fallback instead of
   // Socket.IO (serverless deployments such as Vercel).
-  const [restMode, setRestMode] = useState(false);
-  const restModeRef = useRef(false);
+  const [restMode, setRestMode] = useState(() => USE_REST_BY_DEFAULT());
+  const restModeRef = useRef(USE_REST_BY_DEFAULT());
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -321,14 +340,49 @@ export default function LiveConsultation({
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error("Camera/microphone is not supported in this browser.");
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: { echoCancellation: true, noiseSuppression: true },
-    });
+    // Some webcams/drivers refuse 720p or a second tab, so degrade instead of
+    // failing the whole call: full quality -> default video -> audio only.
+    const attempts = [
+      {
+        video: {
+          facingMode: "user",
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: { echoCancellation: true, noiseSuppression: true },
+      },
+      {
+        video: true,
+        audio: { echoCancellation: true, noiseSuppression: true },
+      },
+      { audio: { echoCancellation: true, noiseSuppression: true } },
+    ];
+    let stream = null;
+    let lastError = null;
+    for (const constraints of attempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (mediaError) {
+        lastError = mediaError;
+        if (
+          mediaError?.name === "NotAllowedError" ||
+          mediaError?.name === "SecurityError"
+        ) {
+          // Permission was blocked: asking again will not help.
+          throw mediaError;
+        }
+      }
+    }
+    if (!stream) throw lastError || new Error("Camera/microphone unavailable.");
+    const hasVideo = stream.getVideoTracks().length > 0;
     localStreamRef.current = stream;
     setHasLocalStream(true);
-    setIsVideoOff(false);
+    setIsVideoOff(!hasVideo);
     setIsMuted(false);
+    if (!hasVideo) {
+      setNotice("Camera is busy — you joined with audio only.");
+    }
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = stream;
       localVideoRef.current.play().catch(() => { });
@@ -357,6 +411,18 @@ export default function LiveConsultation({
     setRemoteActive(false);
   }, []);
 
+  // Releases the camera/mic so a later call (or another tab) can use them.
+  const releaseLocalStream = useCallback(() => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    setHasLocalStream(false);
+    setIsVideoOff(false);
+    setIsMuted(false);
+  }, []);
+
   const resetCallState = useCallback(
     (noticeText) => {
       stopRingtone();
@@ -365,11 +431,12 @@ export default function LiveConsultation({
       incomingOfferRef.current = null;
       restIceQueueRef.current = [];
       restSessionReadyRef.current = false;
+      releaseLocalStream();
       cleanupPeerConnection();
       updateCallState("idle");
       if (noticeText) setNotice(noticeText);
     },
-    [cleanupPeerConnection, updateCallState]
+    [cleanupPeerConnection, releaseLocalStream, updateCallState]
   );
 
   const createPeerConnection = useCallback(
@@ -417,7 +484,8 @@ export default function LiveConsultation({
           remoteVideoRef.current.srcObject = remoteStreamRef.current;
           remoteVideoRef.current.play().catch(() => { });
         }
-        setRemoteActive(true);
+        // Audio-only calls still show the avatar placeholder, not a black box.
+        if (event.track?.kind === "video") setRemoteActive(true);
       };
 
       pc.onconnectionstatechange = () => {
@@ -468,10 +536,17 @@ export default function LiveConsultation({
       answerAppliedRef.current = false;
       restIceQueueRef.current = [];
       restSessionReadyRef.current = false;
+      releaseLocalStream();
       cleanupPeerConnection();
       updateCallState("idle");
     },
-    [tokenId, cleanupPeerConnection, updateCallState, useRestTransport]
+    [
+      tokenId,
+      cleanupPeerConnection,
+      releaseLocalStream,
+      updateCallState,
+      useRestTransport,
+    ]
   );
 
   // ---- call actions ----------------------------------------------------
@@ -643,10 +718,18 @@ export default function LiveConsultation({
       });
 
     // Serverless hosts (Vercel) cannot hold a Socket.IO connection. Start in
-    // polling mode immediately when explicitly forced (used for testing).
-    if (FORCE_REST_MODE()) {
+    // polling mode immediately on any non-local host (or when forced).
+    if (USE_REST_BY_DEFAULT()) {
       enableRestFallback();
-      return undefined;
+      return () => {
+        stopRingtone();
+        cleanupPeerConnection();
+        if (localStreamRef.current) {
+          localStreamRef.current.getTracks().forEach((track) => track.stop());
+          localStreamRef.current = null;
+        }
+        callStateRef.current = "idle";
+      };
     }
 
     const socket = io(SERVER_URL, {
@@ -895,6 +978,9 @@ export default function LiveConsultation({
         const call = response.data?.call;
 
         if (!call) {
+          // While the caller is sending its offer the document may not exist
+          // yet; poll again shortly instead of declaring the call dead.
+          if (callStateRef.current === "calling") return;
           // No active call document: end any local call still in progress.
           if (callStateRef.current !== "idle") {
             resetCallState("Call ended.");
@@ -1128,7 +1214,9 @@ export default function LiveConsultation({
                       ? "Ringing…"
                       : callState === "incoming"
                         ? "Incoming call…"
-                        : "Connecting…"}
+                        : callState === "connected"
+                          ? "Connected"
+                          : "Connecting…"}
                   </p>
                 )}
               </div>
