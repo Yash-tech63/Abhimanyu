@@ -475,6 +475,12 @@ const LoginForm = ({
         loginResponse.data.user ||
         loginResponse.data.data?.user;
 
+      // Patient login invalidates any leftover doctor session in this
+      // browser, otherwise doctor credentials could shadow the patient's.
+      ["doctorToken", "doctor_token", "doctor", "role"].forEach((key) =>
+        localStorage.removeItem(key)
+      );
+
       localStorage.setItem("token", token);
       localStorage.setItem("user", JSON.stringify(user));
 

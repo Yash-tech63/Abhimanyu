@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { io } from "socket.io-client";
 
-import api, { SERVER_URL, SOCKET_OPTIONS, getAuthToken } from "../services/api";
+import api, { doctorApi, SERVER_URL, SOCKET_OPTIONS, getAuthToken } from "../services/api";
 import {
     isConsultationOpen,
     showCallNotification,
@@ -79,9 +79,7 @@ const getToken = () =>
 
     localStorage.getItem("doctorToken") ||
 
-    localStorage.getItem("doctor_token") ||
-
-    localStorage.getItem("token");
+    localStorage.getItem("doctor_token");
 
 const getStoredDoctor = () => {
 
@@ -983,7 +981,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
 
             setOpdLoading(true);
 
-            const response = await api.get(`/opd/doctor/${doctorId}`);
+            const response = await doctorApi.get(`/opd/doctor/${doctorId}`);
 
 
             const tokens = response?.data?.tokens || [];
@@ -1020,7 +1018,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
             try {
                 const doctorId = doctor?._id || doctor?.id || doctor?.doctorId;
                 if (doctorId) {
-                    const response = await api.get(`/opd/doctor/${doctorId}`);
+                    const response = await doctorApi.get(`/opd/doctor/${doctorId}`);
                     const list = response?.data?.tokens || [];
                     setOpdTokens(list);
                     token = list.find(matches);
@@ -1050,7 +1048,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         if (!tokenId) return;
         try {
             setOpdActionLoading(tokenId);
-            await api.put(API.opdUpdate(tokenId), { status });
+            await doctorApi.put(API.opdUpdate(tokenId), { status });
             await loadOPDTokens();
         } catch (err) {
             console.error("OPD STATUS ERROR:", err);
@@ -1067,7 +1065,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         if (!tokenId) return;
         try {
             setOpdActionLoading(tokenId);
-            const response = await api.patch(API.opdAccept(tokenId));
+            const response = await doctorApi.patch(API.opdAccept(tokenId));
             const acceptedToken = response?.data?.token || { ...token, status: "accepted" };
             setOpdTokens((prev) =>
                 prev.map((item) =>
@@ -1089,7 +1087,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         if (!window.confirm(`Reject appointment for token #${token?.tokenNumber ?? ""}?`)) return;
         try {
             setOpdActionLoading(tokenId);
-            await api.patch(API.opdReject(tokenId), { reason: "Doctor is unavailable" });
+            await doctorApi.patch(API.opdReject(tokenId), { reason: "Doctor is unavailable" });
             await loadOPDTokens();
         } catch (err) {
             console.error("OPD REJECT ERROR:", err);
@@ -1105,7 +1103,7 @@ const Doctor = ({ onClose, onLoginSuccess }) => {
         if (!window.confirm(`Cancel token #${token?.tokenNumber ?? ""}?`)) return;
         try {
             setOpdActionLoading(tokenId);
-            await api.delete(API.opdDelete(tokenId));
+            await doctorApi.delete(API.opdDelete(tokenId));
             await loadOPDTokens();
         } catch (err) {
             console.error("OPD DELETE ERROR:", err);

@@ -41,22 +41,33 @@ export const SERVER_URL = configuredSocketUrl
         : API_URL.replace(/\/api\/?$/, "");
 
 
-/** Resolve the JWT for a given role from whichever keys login stored. */
-export const getAuthToken = (role) => {
-    if (role === "doctor") {
-        return (
-            localStorage.getItem("doctorToken") ||
-            localStorage.getItem("doctor_token") ||
-            localStorage.getItem("token")
-        );
+const readFirstToken = (keys) => {
+    for (const key of keys) {
+        const value = localStorage.getItem(key);
+        if (value) return value;
     }
-    return (
-        localStorage.getItem("token") ||
-        localStorage.getItem("authToken") ||
-        localStorage.getItem("doctorToken") ||
-        localStorage.getItem("doctor_token")
-    );
+    return "";
 };
+
+/** Patient session token. NEVER falls back to a doctor token. */
+export const getPatientToken = () =>
+    readFirstToken(["token", "authToken", "accessToken", "jwtToken"]);
+
+/** Doctor portal token. */
+export const getDoctorToken = () =>
+    readFirstToken(["doctorToken", "doctor_token"]);
+
+/**
+ * Resolve the JWT for a given role.
+ *
+ * The two sessions are kept strictly separate: a stale doctor token used to
+ * win over the patient token for every request, which made a logged-in
+ * patient hit /auth/profile with a doctor JWT (404) and then
+ * /opd/patient/:id with the wrong identity (403) — showing
+ * "0 appointments" and hiding chat/video + call notifications.
+ */
+export const getAuthToken = (role) =>
+    role === "doctor" ? getDoctorToken() : getPatientToken();
 
 
 
@@ -82,11 +93,10 @@ const api = axios.create({
 api.interceptors.request.use(
     (config) => {
 
-        // Doctor token first
-        const token =
-            localStorage.getItem("doctorToken") ||
-            localStorage.getItem("doctor_token") ||
-            localStorage.getItem("token");
+        // Only the patient token may be sent implicitly. Doctor-portal
+        // requests use `doctorApi` below, so a leftover doctor token can
+        // never hijack a patient request.
+        const token = getPatientToken();
 
 
 
@@ -113,6 +123,42 @@ api.interceptors.request.use(
 );
 
 api.interceptors.response.use(
+    (response) => response,
+    (error) => {
+        if (error.code === "ECONNABORTED" && !error.message) {
+            error.message = "Request timed out. Please try again.";
+        }
+        return Promise.reject(error);
+    }
+);
+
+// Doctor-portal client: always authenticates with the doctor token, so the
+// doctor and patient sessions can coexist in one browser without clashing.
+export const doctorApi = axios.create({
+    baseURL: API_URL,
+    withCredentials: true,
+    timeout: 20000,
+});
+
+doctorApi.interceptors.request.use(
+    (config) => {
+        const token = getDoctorToken();
+        if (token && !config.headers.Authorization) {
+            config.headers.Authorization = `Bearer ${token}`;
+        }
+
+        if (config.data instanceof FormData) {
+            delete config.headers["Content-Type"];
+        } else {
+            config.headers["Content-Type"] = "application/json";
+        }
+
+        return config;
+    },
+    (error) => Promise.reject(error)
+);
+
+doctorApi.interceptors.response.use(
     (response) => response,
     (error) => {
         if (error.code === "ECONNABORTED" && !error.message) {
