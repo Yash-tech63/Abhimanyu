@@ -98,11 +98,33 @@ supported override and `/api` is proxied by `fronted/vercel.json`.
 ## Vercel deployment
 
 `fronted/vercel.json` rewrites `/api/*` to the live backend, so the browser
-talks to one origin and CORS is a non-issue. Live chat/video use
-`VITE_SOCKET_URL` (the Socket.IO server host). Vercel serverless functions
-cannot keep WebSockets open reliably: for production chat/video, point
-`VITE_SOCKET_URL` at a long-running host (Render/Railway/VPS) and allow the
-frontend origin in `backened/src/config/cors.js`.
+talks to one origin and CORS is a non-issue.
+
+**Important: Vercel serverless functions cannot keep a Socket.IO connection
+alive.** The handshake succeeds but follow-up polling requests return `400`
+("Session ID unknown"), so live chat and incoming-call notifications silently
+never arrive on the deployed site. REST (appointments, login, doctors) works
+fine on Vercel.
+
+### Realtime on Render (free, always-on)
+
+`render.yaml` in the repo root deploys `backened/` as a Render web service
+with WebSockets enabled:
+
+1. Render Dashboard → **New → Blueprint** → pick this repository.
+2. Fill the secret env vars. `MONGO_URI` and `JWT_SECRET` **must be exactly
+   the same values** as the Vercel backend (see `backened/.env`), otherwise
+   tokens from `/api/auth/login` fail Socket.IO auth with
+   `Authentication error`.
+3. Copy the service URL (`https://<name>.onrender.com`).
+4. Vercel → frontend project → Settings → Environment Variables →
+   `VITE_SOCKET_URL=https://<name>.onrender.com` → **Redeploy** (the value is
+   baked into the build, so a normal refresh is not enough).
+5. Make sure `https://fronted-vznl.vercel.app` is allowed by CORS
+   (`backened/src/config/cors.js`) — it is by default.
+
+Render's free plan sleeps after ~15 minutes idle; the first connection after
+that can take ~30 seconds to wake up.
 ## Notes
 
 - **Uploads** are persisted in the `backend_uploads` named volume at

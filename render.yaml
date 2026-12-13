@@ -1,0 +1,53 @@
+# Render Blueprint for the Abhimanyu realtime backend.
+#
+# Vercel serverless functions cannot keep a Socket.IO connection open, so
+# chat + video-call signalling must run on an always-on host. This blueprint
+# deploys `backened/` as a free Render web service.
+#
+# Deploy:
+#   1. Push this file to GitHub (already in repo root).
+#   2. Render Dashboard -> New -> Blueprint -> select this repository.
+#   3. Fill the secret env vars (see values in `backened/.env`).
+#   4. Copy the service URL (https://<name>.onrender.com) and set it as
+#      VITE_SOCKET_URL on the Vercel FRONTEND project, then redeploy.
+#
+# IMPORTANT: JWT_SECRET and MONGO_URI must be IDENTICAL to the values used by
+# the Vercel backend, otherwise tokens issued by /api/auth/login will fail
+# Socket.IO auth ("Authentication error").
+services:
+  - type: web
+    name: abhimanyu-backend
+    runtime: node
+    plan: free
+    rootDir: backened
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: CLIENT_URL
+        value: https://fronted-vznl.vercel.app
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: OTP_SECRET
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: EMAIL_USER
+        sync: false
+      - key: EMAIL_PASS
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
